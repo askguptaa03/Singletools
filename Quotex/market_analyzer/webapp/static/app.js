@@ -2249,6 +2249,35 @@ let _ssPollTimer = null;
 let _ssInited = false;
 let _ssSelectedAssets = [];       // [] == "All OTC" (matches settings default semantics)
 let _ssSelectedTimeframes = [];   // [] == "Default timeframes" (matches settings default semantics)
+const SS_STRONG_ALERT_THRESHOLD = 85;
+const _ssNotifiedSignalKeys = new Set();
+let _ssScannerStartedAt = Date.now();
+
+function ssNotifyStrongSignals(payload) {
+  const rows = payload.top_signals || [];
+  rows.forEach((r) => {
+    const conf = r.confluence || {};
+    const direction = conf.signal;
+    const score = Number(conf.confidence || 0);
+    if (!['BUY', 'SELL'].includes(direction) || score < SS_STRONG_ALERT_THRESHOLD) return;
+    const key = `${r.asset || ''}|${r.timeframe || ''}|${direction}|${r.last_update || ''}`;
+    const updatedAt = Date.parse(r.last_update || '');
+    if (!r.last_update || !Number.isFinite(updatedAt) || updatedAt < _ssScannerStartedAt || _ssNotifiedSignalKeys.has(key)) return;
+    _ssNotifiedSignalKeys.add(key);
+    if (_ssNotifiedSignalKeys.size > 2000) {
+      const oldest = _ssNotifiedSignalKeys.values().next().value;
+      _ssNotifiedSignalKeys.delete(oldest);
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(`SignalPro: STRONG ${direction}`, {
+          body: `${fmtLabel(r.asset || '')} · ${r.timeframe || ''} · Score ${score.toFixed(1)}/100`,
+          tag: key,
+        });
+      } catch (_) { /* browser notification failures must not interrupt scanner UI */ }
+    }
+  });
+}
 
 function ssShowError(msg) {
   const box = $('ss-error-box');
@@ -2339,6 +2368,7 @@ async function loadScannerResults() {
     const res = await fetch('/api/scanner/results');
     const data = await res.json();
     ssRenderResults(data);
+    ssNotifyStrongSignals(data);
   } catch (e) { /* keep whatever results are already shown on a transient failure */ }
 }
 
@@ -2685,6 +2715,11 @@ function initSmartScannerPage() {
 
   $('ss-start-btn').addEventListener('click', async () => {
     try {
+      _ssScannerStartedAt = Date.now();
+      _ssNotifiedSignalKeys.clear();
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) { /* notifications remain optional */ }
+      }
       const res = await fetch('/api/scanner/start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
       });
