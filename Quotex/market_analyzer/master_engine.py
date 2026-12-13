@@ -36,6 +36,7 @@ STRATEGIES = [
     "flag_pennant_continuation",
     "wedge_channel_break",
     "structure_break_retest",
+    "pulse_trend_9_21",
 ]
 
 STRATEGY_LABELS = {
@@ -55,6 +56,7 @@ STRATEGY_LABELS = {
     "flag_pennant_continuation": "Flag/Pennant Continuation",
     "wedge_channel_break": "Wedge/Channel Break",
     "structure_break_retest": "Structure Break → Retest",
+    "pulse_trend_9_21": "Pulse Trend 9/21 (EMA + RSI + ADX)",
 }
 
 QUALITY_MODES = ("strict", "balanced", "opportunity")
@@ -276,7 +278,31 @@ def _playbook(name, ctx):
     s=ctx["structure"]; zones=ctx["zones"]; liq=ctx["liquidity"]; can=ctx["candle"]
     rng=ctx["range"]; vol=ctx["volatility"]; pat=ctx["pattern"]; ind=ctx["indicators"]
     direction="WAIT"; a=b=c=False; reasons=[]; blockers=[]
-    if name=="liquidity_sweep_reversal":
+    if name=="pulse_trend_9_21":
+        # Dedicated EMA 9/21 continuation playbook. Uses only the closed
+        # candles supplied by the caller; no intrabar/look-ahead values.
+        close = _series(ctx["df"], "close")
+        ema9 = _f(ind.get("ema_9"), _f(close.ewm(span=9, adjust=False).mean().iloc[-1]))
+        ema21 = _f(ind.get("ema_21"), _f(close.ewm(span=21, adjust=False).mean().iloc[-1]))
+        last_close = _f(close.iloc[-1])
+        rsi = _f(ind.get("rsi"), 50.0)
+        adx = _f(ind.get("adx"), 0.0)
+        direction = "BUY" if ema9 > ema21 else "SELL" if ema9 < ema21 else "WAIT"
+        a = direction != "WAIT"
+        b = a and ((direction == "BUY" and last_close > ema9 and can["direction"] == "BUY" and rsi >= 50)
+                  or (direction == "SELL" and last_close < ema9 and can["direction"] == "SELL" and rsi <= 50))
+        c = b and adx >= 20
+        if a:
+            reasons.append("EMA 9/21 trend direction aligned")
+        if b:
+            reasons.append("Closed candle and RSI confirm continuation")
+        if c:
+            reasons.append("ADX confirms directional strength")
+        if a and not b:
+            blockers.append("Price/candle/RSI has not confirmed the EMA trend")
+        if b and not c:
+            blockers.append("ADX below the optional strength confirmation")
+    elif name=="liquidity_sweep_reversal":
         direction=liq["direction"]; a=liq["sweep"]; b=a and ((can["direction"]==direction) or can["rejection"])
         c=b and bool((zones["near_support"] if direction=="BUY" else zones["near_resistance"]) or pat["name"] in ("W / Double Bottom","M / Double Top"))
         reasons += ["Liquidity sweep/reclaim"] if a else []

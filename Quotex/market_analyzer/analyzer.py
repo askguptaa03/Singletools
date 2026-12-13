@@ -803,8 +803,33 @@ def calculate_filter_score(indicators: Dict[str, Any],
 
     mandatory_pass = all(g in passed for g in _MANDATORY_FILTER_GATES)
 
+    # Data coverage is reported separately from the legacy 0-100 score.
+    # Missing inputs must remain visible as unavailable rather than being
+    # mistaken for a genuinely weak market condition. The score itself and
+    # all existing hard gates remain unchanged for backward compatibility.
+    availability = {
+        "ema_trend": direction is not None,
+        "adx": adx_val is not None,
+        "atr": atr_pct is not None,
+        "support_resistance": bool(has_zone_data or safe_entry is not None),
+        "multi_timeframe": mtf_status in ("CONFIRMED", "DISAGREED"),
+        "payout": payout is not None,
+        "candlestick": candle_detail is not None,
+    }
+    available_weight = 0.0
+    total_weight = 0.0
+    for key, item in breakdown.items():
+        item["available"] = availability.get(key, False)
+        total_weight += float(item.get("max", 0) or 0)
+        if item["available"]:
+            available_weight += float(item.get("max", 0) or 0)
+    data_coverage = round((available_weight / total_weight) * 100.0, 2) if total_weight else 0.0
+
     return {
         "filter_score": filter_score,
+        "score_data_coverage": data_coverage,
+        "score_available_weight": round(available_weight, 2),
+        "score_total_weight": round(total_weight, 2),
         "mandatory_pass": mandatory_pass,
         "passed_filters": passed,
         "failed_filters": failed,
