@@ -180,7 +180,11 @@ import asset_timeframe_learning as _asset_timeframe_learning
 
 app = Flask(__name__)
 
-TIMEFRAMES = ["30s", "1m", "2m", "3m", "5m", "10m", "15m", "30m", "45m", "1h"]
+# SignalPro supported chart intervals for the scanner/analyzer UI.
+# Short trade expiries (5s/10s/15s) are NOT chart timeframes and are
+# intentionally not listed here. The current Quotex client enforces a
+# 30-second minimum order duration.
+TIMEFRAMES = ["30s", "1m", "2m", "3m", "5m"]
 
 _MASTER_CONFIG = {
     "mode": "adaptive",

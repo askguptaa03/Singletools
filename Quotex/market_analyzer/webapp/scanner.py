@@ -47,9 +47,9 @@ def _iso(ts: float) -> str:
 
 @dataclass
 class ScannerConfig:
-    timeframes: List[str] = field(default_factory=lambda: ["5m"])
+    timeframes: List[str] = field(default_factory=lambda: ["1m", "2m", "3m", "5m"])
     asset_gap_seconds: float = 0.7          # pacing delay between assets
-    cycle_interval_seconds: float = 120.0   # target time between cycle starts
+    cycle_interval_seconds: float = 30.0    # shortest supported idle gap between cycle starts; cycles may take longer
     asset_timeout_seconds: float = 20.0     # per-asset _run_pipeline timeout
     min_payout: float = 80.0
     top_n: int = 10
