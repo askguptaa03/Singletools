@@ -710,12 +710,38 @@ document.addEventListener('click', (e) => {
   if (!notifPanel.hidden && !notifPanel.contains(e.target) && e.target !== $('notif-btn')) notifPanel.hidden = true;
 });
 
+/* ── Home dashboard: read-only status sync; never starts a scanner ───────── */
+async function loadHomeDashboard() {
+  const stateEl = $('home-scanner-state');
+  if (!stateEl) return;
+  try {
+    const [statusRes, resultsRes] = await Promise.all([
+      fetch('/api/scanner/status'),
+      fetch('/api/scanner/results?limit=100')
+    ]);
+    if (!statusRes.ok) throw new Error(`Status HTTP ${statusRes.status}`);
+    const status = await statusRes.json();
+    const results = resultsRes.ok ? await resultsRes.json() : {};
+    const running = !!status.running;
+    const paused = !!status.paused;
+    stateEl.textContent = paused ? 'PAUSED' : running ? 'RUNNING' : 'STOPPED';
+    $('home-engine-status').textContent = paused ? 'SCANNER PAUSED' : running ? 'SCANNER RUNNING' : 'ENGINE READY';
+    $('home-engine-dot').className = `status-dot ${paused ? 'paused' : running ? 'live' : 'idle'}`;
+    $('home-assets-completed').textContent = `${status.assets_completed ?? 0} / ${status.total_assets ?? '—'}`;
+    $('home-qualified-count').textContent = (results.top_signals || []).length;
+    $('home-last-scan').textContent = status.last_scan_time ? new Date(status.last_scan_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : 'Not yet';
+  } catch (_) {
+    stateEl.textContent = 'STATUS UNAVAILABLE';
+    $('home-engine-status').textContent = 'CHECK CONNECTION';
+  }
+}
+
 /* ────────────────────────────────────────────────────────────────────────────
  * Navigation: bottom nav + segmented tabs share the same view state
  * ──────────────────────────────────────────────────────────────────────────── */
 
-const VIEWS = ['scanner', 'analyzer', 'signals', 'history', 'settings', 'backtest', 'indicators', 'session', 'smart-scanner', 'validation', 'learning', 'ai-health'];
-let _activeView = 'scanner';
+const VIEWS = ['home', 'scanner', 'analyzer', 'signals', 'history', 'settings', 'backtest', 'indicators', 'session', 'smart-scanner', 'validation', 'learning', 'ai-health'];
+let _activeView = 'home';
 let _scanTimer = null;
 let _marketsTimer = null;
 
@@ -729,6 +755,9 @@ function navigateTo(name) {
   if (!VIEWS.includes(name)) return;
   _activeView = name;
 
+  $('page-home').hidden = name !== 'home';
+  $('overview-card').hidden = !['scanner', 'analyzer'].includes(name);
+  $('main-seg-tabs').hidden = !['scanner', 'analyzer'].includes(name);
   $('view-scanner').hidden = name !== 'scanner';
   $('view-analyzer').hidden = name !== 'analyzer';
   $('page-signals').hidden = name !== 'signals';
@@ -740,6 +769,7 @@ function navigateTo(name) {
   $('page-smart-scanner').hidden = name !== 'smart-scanner';
   $('page-validation').hidden = name !== 'validation';
   $('page-learning').hidden = name !== 'learning';
+  $('page-ai-health').hidden = name !== 'ai-health';
 
   document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === name));
   document.querySelectorAll('.seg-tab[data-view]').forEach((b) => {
@@ -762,7 +792,7 @@ function navigateTo(name) {
     _marketsTimer = null;
   }
 
-  if (name === 'history') renderHistory();
+  if (name === 'history') { renderHistory(); loadServerSignalJournal(); loadBrokerOrderJournal(); }
   if (name === 'settings') initSettingsPage();
   if (name === 'backtest') initBacktestPage();
   if (name === 'indicators') loadIndicatorsPage();
@@ -806,11 +836,14 @@ function navigateTo(name) {
   if (name === 'ai-health') {
     initAiHealthPage();
   }
+  if (name === 'home') {
+    loadHomeDashboard();
+  }
 }
 
 document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
 document.querySelectorAll('.seg-tab[data-view]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.view)));
-document.querySelectorAll('.quick-link-btn[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
+document.querySelectorAll('.quick-link-btn[data-nav], .home-mode-card[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
 
 /* ── Auto Scanner explicit toggle ────────────────────────────────────────── */
 function syncAutoScanToggleUI() {
@@ -1381,6 +1414,44 @@ async function runManualAnalysis() {
   }
 }
 
+function renderFilterScoreBreakdown(data, container) {
+  const breakdown = data && data.filter_breakdown;
+  if (!breakdown || !container) return;
+  const labels = {
+    ema_trend: 'EMA Trend', adx: 'ADX Strength', atr: 'ATR Volatility',
+    support_resistance: 'Support / Resistance', multi_timeframe: 'Multi-timeframe',
+    payout: 'Payout', candlestick: 'Candlestick Quality'
+  };
+  const rows = Object.entries(labels).map(([key, label]) => {
+    const item = breakdown[key] || {};
+    const points = Number(item.points || 0);
+    const max = Number(item.max || 0);
+    const pct = max > 0 ? Math.max(0, Math.min(100, points / max * 100)) : 0;
+    const passed = item.passed === true;
+    const available = item.available !== false;
+    const rawValue = item.value == null ? '' : String(item.value);
+    const safeValue = rawValue.replace(/[&<>\\"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','\\"':'&quot;',"'":'&#39;'}[ch]));
+    const statusText = !available ? 'Data unavailable — not counted in coverage'
+      : passed ? 'Gate passed / positive contribution' : 'Observed but below gate';
+    return `<div class="score-breakdown-row ${available ? '' : 'is-unavailable'}">
+      <div class="score-breakdown-top"><span>${label}</span><strong>${points.toFixed(1)} / ${max}</strong></div>
+      <div class="score-breakdown-track"><span style="width:${pct}%"></span></div>
+      <small>${statusText}${safeValue ? ` · ${safeValue}` : ''}</small>
+    </div>`;
+  }).join('');
+  const section = document.createElement('section');
+  section.className = 'glass-card score-breakdown-card';
+  const coverage = Number(data.score_data_coverage);
+  const coverageText = Number.isFinite(coverage)
+    ? ` · Data coverage: ${coverage.toFixed(0)}%`
+    : '';
+  section.innerHTML = `<div class="section-head"><h3 class="section-title">Filter Score Breakdown</h3><strong class="score-breakdown-total">${Number(data.filter_score || 0).toFixed(1)} / 100</strong></div>
+    <p class="page-intro small">Setup-quality score, not win probability. Missing inputs are identified separately${coverageText}. The score formula is unchanged.</p>
+    <div class="score-breakdown-grid">${rows}</div>
+    <p class="page-intro small">Mandatory gates: ${(data.passed_filters || []).join(', ') || 'none'} · Failed: ${(data.failed_filters || []).join(', ') || 'none'}</p>`;
+  container.appendChild(section);
+}
+
 function renderManualResult(data, expiry) {
   const card = buildSignalCard();
   fillSignalCard(card, data, { expiry: expiry || fmtExpiryFromTf(data.timeframe) });
@@ -1388,6 +1459,7 @@ function renderManualResult(data, expiry) {
   slot.innerHTML = '';
   slot.appendChild(card);
   renderMasterResult(data, slot);
+  renderFilterScoreBreakdown(data, slot);
   $('man-placeholder').hidden = true;
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1547,6 +1619,79 @@ function bindHistoryRowClicks(container, hist) {
     });
   });
 }
+
+async function loadServerSignalJournal() {
+  const slot = $('server-signal-journal');
+  if (!slot) return;
+  try {
+    const response = await fetch('/api/signal-journal?limit=150');
+    const payload = await response.json();
+    const rows = payload.signals || [];
+    if (!rows.length) {
+      slot.innerHTML = '<div class="tab-empty">No qualified scanner signals recorded yet.</div>';
+      return;
+    }
+    slot.innerHTML = rows.map((row) => {
+      const direction = String(row.signal || '').toUpperCase();
+      const strategy = row.strategy_label || row.strategy || 'Master Engine';
+      const when = row.generated_at || row.candle_start || 'Time unavailable';
+      const expiry = row.candidate_expiry_timeframe || row.timeframe || '—';
+      return `<div class="history-row">
+        <div class="history-left">
+          <span class="history-asset">${fmtLabel(row.asset)} · ${direction}</span>
+          <span class="history-meta">${tfLabel(row.timeframe)} · ${strategy} · Candidate expiry ${expiry}</span>
+        </div>
+        <div class="history-right">
+          <span class="history-conf">Confidence ${row.confidence ?? '—'}%</span>
+          <span class="history-conf">Broker result: ${row.broker_result_verified ? `BROKER VERIFIED ${String(row.broker_result || '').toUpperCase()} · AUTO-CORRELATED` : String(row.broker_result || 'UNVERIFIED').replaceAll('_', ' ')}</span>
+          <span class="history-time">${when}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (error) {
+    slot.innerHTML = '<div class="tab-empty">Could not load persistent scanner journal.</div>';
+  }
+}
+
+const refreshSignalJournalButton = $('refresh-signal-journal-btn');
+if (refreshSignalJournalButton) refreshSignalJournalButton.addEventListener('click', loadServerSignalJournal);
+
+async function loadBrokerOrderJournal() {
+  const slot = $('broker-order-journal');
+  if (!slot) return;
+  try {
+    const response = await fetch('/api/broker-order-journal?limit=150');
+    const payload = await response.json();
+    const rows = payload.orders || [];
+    if (!rows.length) {
+      slot.innerHTML = '<div class="tab-empty">No Quotex order events received yet. Keep the Quotex session connected and refresh after a trade settles.</div>';
+      return;
+    }
+    slot.innerHTML = rows.map((row) => {
+      const status = String(row.result_status || row.status || 'PENDING').toUpperCase();
+      const verified = row.result_verified === true;
+      const signalLink = row.signal_id ? 'Auto-correlated to SignalPro signal · not user-confirmed' : (row.signal_match_status || 'Not matched to a scanner signal');
+      const dir = String(row.direction || '').toUpperCase();
+      const when = row.placed_at || row.settled_at || row.recorded_at || 'Time unavailable';
+      return `<div class="history-row">
+        <div class="history-left">
+          <span class="history-asset">${fmtLabel(row.asset || 'Unknown asset')} · ${dir}</span>
+          <span class="history-meta">${row.duration ?? '—'}s · ${signalLink}</span>
+        </div>
+        <div class="history-right">
+          <span class="history-conf">${verified ? 'Broker verified ' : 'Unverified '}${status}</span>
+          <span class="history-conf">${row.profit == null ? 'Profit —' : `Profit ${row.profit}`}</span>
+          <span class="history-time">${when}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (error) {
+    slot.innerHTML = '<div class="tab-empty">Could not load Quotex broker order journal.</div>';
+  }
+}
+
+const refreshBrokerJournalButton = $('refresh-broker-journal-btn');
+if (refreshBrokerJournalButton) refreshBrokerJournalButton.addEventListener('click', loadBrokerOrderJournal);
 
 $('clear-history-btn').addEventListener('click', () => {
   try { localStorage.removeItem(HIST_KEY); } catch (_) {}
@@ -2424,7 +2569,9 @@ function ssRenderRecommendations(payload) {
         </div>
         <div class="rec-card-sub"><span class="rec-arrow ${(r.signal||'').toLowerCase()}">${arrowIco}</span> ${sigIco}${r.confidence ? ' · ' + r.confidence + '%' + strength : ''}</div>
         <div class="rec-card-tf-star">⭐ TRADE ON: ${tfLabel(r.recommended_timeframe).toUpperCase()}</div>
-        <div class="rec-card-sub">⏱ Entry Window: ${countdownHtml}</div>
+        <div class="rec-card-sub">Strategy: ${r.strategy || 'Master Engine / 13-factor'}</div>
+        <div class="rec-card-sub">⏱ Candidate expiry: ${r.candidate_expiry_timeframe || r.recommended_timeframe} · Not validated yet</div>
+        <div class="rec-card-sub">Entry Window: ${countdownHtml}</div>
         <div class="rec-card-sub">${r.payout_pct ? 'Payout ' + r.payout_pct + '%' : ''}${regimeName ? ' · Regime ' + regimeName : ''}</div>
         <div class="rec-tf-table">${tfRows}</div>
       </div>`;
@@ -3609,7 +3756,7 @@ loadMasterConfig();
 loadSignalsToday();
 $('stat-assets').textContent = SCAN_LIST.length;
 syncAutoScanToggleUI();
-navigateTo('scanner');
+navigateTo('home');
 
 // Step 7 — initial page/app-load live OTC availability refresh. Registers
 // the shared banner renderer against every page that has one, then kicks
