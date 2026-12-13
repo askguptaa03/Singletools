@@ -51,6 +51,7 @@
         <span class="badge badge-readonly">READ-ONLY</span>
       </div>
       <nav class="drawer-nav">
+        <button class="drawer-link" data-nav="home"><span>⌂</span>Dashboard Home</button>
         <button class="drawer-link" data-nav="scanner"><span>📡</span>Auto Scanner</button>
         <button class="drawer-link" data-nav="smart-scanner"><span>📶</span>Smart Scanner</button>
         <button class="drawer-link" data-nav="validation"><span>🧪</span>Validation</button>
@@ -77,8 +78,45 @@
 
     <main class="app-main">
 
+      <!-- ══════════════════ SIGNALPRO HOME DASHBOARD ══════════════════ -->
+      <section class="home-dashboard view" id="page-home">
+        <div class="home-hero">
+          <div class="home-hero-copy">
+            <span class="home-eyebrow">INTELLIGENT OTC MARKET TERMINAL</span>
+            <h1>SignalPro <span>AI</span></h1>
+            <p>One workspace for live market scanning and focused manual analysis.</p>
+          </div>
+          <div class="home-engine-status"><span class="status-dot idle" id="home-engine-dot"></span><span id="home-engine-status">ENGINE READY</span></div>
+        </div>
+
+        <div class="home-mode-grid">
+          <button class="home-mode-card scanner-mode" type="button" data-nav="smart-scanner">
+            <span class="home-mode-icon">◉</span>
+            <span class="home-mode-kicker">AUTOMATED MARKET DISCOVERY</span>
+            <strong>Auto Scanner</strong>
+            <span class="home-mode-description">Continuously rank OTC assets, compare timeframes and surface qualified BUY / SELL setups.</span>
+            <span class="home-mode-cta">OPEN SCANNER <span aria-hidden="true">→</span></span>
+          </button>
+          <button class="home-mode-card analyzer-mode" type="button" data-nav="analyzer">
+            <span class="home-mode-icon">⌁</span>
+            <span class="home-mode-kicker">ON-DEMAND MARKET READING</span>
+            <strong>Manual Analyzer</strong>
+            <span class="home-mode-description">Choose an asset and timeframe to inspect confluence, market structure and signal evidence.</span>
+            <span class="home-mode-cta">ANALYZE MARKET <span aria-hidden="true">→</span></span>
+          </button>
+        </div>
+
+        <div class="home-status-grid">
+          <div class="home-status-card"><span>Scanner status</span><strong id="home-scanner-state">Checking…</strong></div>
+          <div class="home-status-card"><span>Assets completed</span><strong id="home-assets-completed">—</strong></div>
+          <div class="home-status-card"><span>Qualified setups</span><strong id="home-qualified-count">—</strong></div>
+          <div class="home-status-card"><span>Last scan</span><strong id="home-last-scan">—</strong></div>
+        </div>
+        <p class="home-disclaimer">Analysis and alerts only · No automatic trade execution · Scores describe setup quality, not guaranteed win probability.</p>
+      </section>
+
       <!-- ══════════════════ OVERVIEW STAT CARD ══════════════════ -->
-      <section class="glass-card overview-card">
+      <section class="glass-card overview-card" id="overview-card">
         <div class="overview-cell">
           <span class="overview-label">OTC Assets</span>
           <span class="overview-value" id="stat-assets">—</span>
@@ -98,7 +136,7 @@
       </section>
 
       <!-- ══════════════════ SEGMENTED TABS ══════════════════ -->
-      <div class="seg-tabs" role="tablist">
+      <div class="seg-tabs" id="main-seg-tabs" role="tablist">
         <button class="seg-tab active" type="button" data-view="scanner" role="tab" aria-selected="true">Auto Scanner</button>
         <button class="seg-tab" type="button" data-view="analyzer" role="tab" aria-selected="false">Manual Analyzer</button>
       </div>
@@ -345,6 +383,22 @@
         </div>
         <div id="history-list" class="history-list">
           <div class="tab-empty">No signals generated yet this session.</div>
+        </div>
+        <div class="section-head" style="margin-top:20px;">
+          <h3 class="section-title">Scanner Signal Journal</h3>
+          <button class="tab-refresh-btn" id="refresh-signal-journal-btn" type="button">↻ Refresh</button>
+        </div>
+        <p class="page-intro small">Persistent qualified recommendations. These are not executed trades; broker WIN/LOSS is shown only when a real Quotex settlement can be linked and verified.</p>
+        <div id="server-signal-journal" class="history-list">
+          <div class="tab-empty">Loading scanner journal…</div>
+        </div>
+        <div class="section-head" style="margin-top:20px;">
+          <h3 class="section-title">Quotex Broker Order Results</h3>
+          <button class="tab-refresh-btn" id="refresh-broker-journal-btn" type="button">↻ Refresh</button>
+        </div>
+        <p class="page-intro small">Read-only order events received from the connected Quotex account. WIN/LOSS is verified from Quotex settlement data. An automatic signal match is a timing/asset/direction/expiry correlation, not proof of user intent.</p>
+        <div id="broker-order-journal" class="history-list">
+          <div class="tab-empty">Waiting for Quotex order events…</div>
         </div>
       </section>
 
@@ -1223,7 +1277,10 @@
 
     <!-- ══════════════════ BOTTOM NAVIGATION ══════════════════ -->
     <nav class="bottom-nav">
-      <button class="nav-item active" type="button" data-nav="scanner">
+      <button class="nav-item active" type="button" data-nav="home">
+        <span class="nav-icon">⌂</span><span class="nav-label">Home</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="smart-scanner">
         <span class="nav-icon">📡</span><span class="nav-label">Scanner</span>
       </button>
       <button class="nav-item" type="button" data-nav="analyzer">
