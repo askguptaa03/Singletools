@@ -1661,7 +1661,14 @@ class AsyncQuotexClient:
             server_id = str(deal.get("id") or "").strip()
             asset = str(deal.get("asset") or "")
             amount = float(deal.get("amount") or 0.0)
-            profit_val = float(deal.get("profit") or 0.0)
+            profit_raw = deal.get("profit")
+            # Missing/blank settlement profit is NOT a draw. Keep it unknown so
+            # the downstream broker journal cannot mark an incomplete payload
+            # as a verified WIN/LOSS/DRAW.
+            try:
+                profit_val = float(profit_raw) if profit_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                profit_val = None
 
             # Try direct map: requestId -> server_id (filled on _on_order_opened)
             req_key = None
@@ -1709,7 +1716,9 @@ class AsyncQuotexClient:
             )
 
             # Classify result
-            if profit_val > 0:
+            if profit_val is None:
+                status = OrderStatus.CLOSED
+            elif profit_val > 0:
                 status = OrderStatus.WIN
             elif profit_val < 0:
                 status = OrderStatus.LOSS
