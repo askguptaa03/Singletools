@@ -115,6 +115,7 @@ from adaptive_calibration import (
 )
 from api_quotex.constants import ASSETS, TIMEFRAMES as _TF_SECONDS_MAP
 from scanner import ScannerEngine, ScannerConfig
+from signal_journal_store import SignalJournalStore, attach_broker_event_callbacks
 from master_engine import (
     analyze as analyze_master,
     strategy_catalog as master_strategy_catalog,
@@ -464,6 +465,7 @@ async def _get_shared_fetcher() -> "QuotexDataFetcher":
             t_c = _ts()
             _shared_fetcher = QuotexDataFetcher(asset=cfg.DEFAULT_ASSET, is_demo=cfg.IS_DEMO)
             await _shared_fetcher.connect()
+            _attach_broker_order_tracking(_shared_fetcher)
             print(f"[CONN] Persistent fetcher ready — connect took {_ts() - t_c:.2f}s")
     return _shared_fetcher
 
@@ -904,6 +906,9 @@ async def _run_pipeline(
         result["passed_filters"] = filter_result["passed_filters"]
         result["failed_filters"] = filter_result["failed_filters"]
         result["filter_breakdown"] = filter_result["filter_breakdown"]
+        result["score_data_coverage"] = filter_result["score_data_coverage"]
+        result["score_available_weight"] = filter_result["score_available_weight"]
+        result["score_total_weight"] = filter_result["score_total_weight"]
 
         # ── Part 2-4: signal actionable countdown metadata ──────────────────
         # Additive only — never used for order placement (analysis/scanner
@@ -1059,6 +1064,25 @@ settings_store = SettingsStore(_SETTINGS_PATH)
 # read defensively inside ScannerEngine (see scanner.py's
 # _read_scanner_settings()), so this remains safe even if settings.json is
 # ever missing/corrupt.
+# Persistent recommendation journal. These are SignalPro analysis signals,
+# not executed Quotex trades; broker WIN/LOSS is never inferred here.
+_SIGNAL_JOURNAL_PATH = str(_WEBAPP_DIR / "signal_journal.json")
+_signal_journal_store = SignalJournalStore(
+    _SIGNAL_JOURNAL_PATH,
+    broker_orders_path=str(_WEBAPP_DIR / "broker_order_journal.json"),
+)
+
+
+def _attach_broker_order_tracking(fetcher: Any) -> None:
+    """Persist broker order events from the existing read-only Quotex session."""
+    client = getattr(fetcher, "_client", None)
+    attach_broker_event_callbacks(client, _signal_journal_store)
+
+
+def _record_scanner_signal(asset: str, timeframe: str, result: Dict[str, Any]) -> None:
+    _signal_journal_store.record(asset, timeframe, result)
+
+
 _scanner = ScannerEngine(
     run_pipeline=_run_pipeline,
     assets=_asset_choices()["otc"],
@@ -1083,6 +1107,7 @@ _scanner = ScannerEngine(
     # against Quotex's current live availability once per cycle rather
     # than only ever using the snapshot taken at start() time.
     refresh_assets=_get_live_scanner_assets,
+    signal_callback=_record_scanner_signal,
 )
 
 
@@ -1747,6 +1772,26 @@ def api_assets_live_catalog():
         "discovered_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **catalog,
     })
+
+
+@app.route("/api/signal-journal", methods=["GET"])
+def api_signal_journal():
+    """Read-only journal of qualified scanner recommendations, not trades."""
+    try:
+        limit = int(request.args.get("limit", 200))
+    except (TypeError, ValueError):
+        limit = 200
+    return jsonify(_signal_journal_store.list(limit=limit))
+
+
+@app.route("/api/broker-order-journal", methods=["GET"])
+def api_broker_order_journal():
+    """Read-only broker order events observed on the authenticated Quotex session."""
+    try:
+        limit = int(request.args.get("limit", 200))
+    except (TypeError, ValueError):
+        limit = 200
+    return jsonify(_signal_journal_store.list_broker_orders(limit=limit))
 
 
 @app.route("/api/scanner/status")

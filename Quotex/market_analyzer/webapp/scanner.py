@@ -25,8 +25,8 @@ try:
 except ImportError:
     from market_analyzer.analyzer import calculate_filter_score
 
-SCANNER_SCHEMA_VERSION = "1.0"
-SCANNER_ENGINE_VERSION = "phase8.1"  # Phase 8.1: SettingsStore integration + progress tracking + status()/results() aliases (additive only — see CHANGELOG.md)
+SCANNER_SCHEMA_VERSION = "1.1"
+SCANNER_ENGINE_VERSION = "phase8.2"  # Phase 8.1: SettingsStore integration + progress tracking + status()/results() aliases (additive only — see CHANGELOG.md)
 
 # ── States ──────────────────────────────────────────────────────────────────
 STOPPED = "STOPPED"
@@ -79,6 +79,7 @@ class ScannerEngine:
         live_data_lock: Optional[Callable[[], "asyncio.Lock"]] = None,
         check_asset_status: Optional[Callable[[str], Awaitable[str]]] = None,
         refresh_assets: Optional[Callable[[], Awaitable[List[str]]]] = None,
+        signal_callback: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
     ) -> None:
         self._run_pipeline = run_pipeline
         self._assets = list(assets)
@@ -110,6 +111,9 @@ class ScannerEngine:
         # untouched and is only logged — never fabricated, never silently
         # swapped for a static fallback.
         self._refresh_assets = refresh_assets
+        # Optional, best-effort signal journal callback. It records analysis
+        # recommendations only and must never affect scanner control flow.
+        self._signal_callback = signal_callback
 
         # Part 3 approved fix — Analyzer priority over Scanner. Optional
         # getter (mirrors app.py's _get_shared_fetcher()/_fetcher_lock()
@@ -387,6 +391,11 @@ class ScannerEngine:
         entry["scan_duration_ms"] = round(duration_seconds * 1000, 1)
         entry["scanner_cycle"] = self.current_cycle
         self._cache[(asset, timeframe)] = entry
+        if self._signal_callback is not None:
+            try:
+                self._signal_callback(asset, timeframe, entry)
+            except Exception as exc:  # journal failure must not stop scanning
+                self._log_event("signal_journal_error", str(exc))
 
     @staticmethod
     def _parse_iso_epoch(ts: str) -> float:
@@ -954,7 +963,14 @@ class ScannerEngine:
                 "asset": asset,
                 "status": status,
                 "recommended_timeframe": best["timeframe"],
+                # Initial duration candidate mirrors the selected chart TF;
+                # it is explicitly unvalidated until expiry-specific OOS tests
+                # are run on this OTC feed. This is not a win-rate claim.
+                "candidate_expiry_timeframe": best["timeframe"],
+                "candidate_expiry_seconds": _TF_SECONDS.get(best["timeframe"]),
+                "expiry_validation": "UNVALIDATED_CANDIDATE",
                 "signal": best_conf.get("signal"),
+                "strategy": (best.get("master_analysis") or {}).get("strategy_label") or (best.get("master_analysis") or {}).get("strategy"),
                 "confidence": best_confidence,
                 "filter_score": best.get("filter_score", 0) or 0,
                 "payout_pct": best.get("payout_pct"),
