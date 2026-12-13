@@ -346,8 +346,12 @@ check("no guessed Quotex pagination/backfill message was added (loadHistoryPerio
                      open(os.path.join(_HERE, "..", "quotex", "api_quotex", "client.py"), encoding="utf-8").read()))
 check("no stale '10 factor' / 'old 10-factor' assumption text was introduced this round in app.js",
       "10-factor" not in APP_JS_SRC and "10 factor" not in APP_JS_SRC)
-check("Browser/OS Notification API was not introduced",
-      "new Notification(" not in APP_JS_SRC and "Notification.requestPermission" not in APP_JS_SRC)
+check("Strong-signal notifications are enabled only at the configured confidence threshold",
+      "SS_STRONG_ALERT_THRESHOLD = 85" in APP_JS_SRC and "new Notification(" in APP_JS_SRC)
+check("notification permission is requested only from the explicit Start click handler",
+      "Notification.requestPermission()" in APP_JS_SRC and "ss-start-btn').addEventListener('click'" in APP_JS_SRC)
+check("strong-signal notifications are deduplicated by asset/timeframe/direction/candle timestamp",
+      "_ssNotifiedSignalKeys" in APP_JS_SRC and "r.last_update" in APP_JS_SRC)
 
 
 print(f"\n=== RESULT: {passed} passed, {failed} failed ===")
