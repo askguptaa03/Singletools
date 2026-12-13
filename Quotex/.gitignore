@@ -53,3 +53,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+
+# Runtime signal recommendation journal
+/market_analyzer/webapp/signal_journal.json
+/market_analyzer/webapp/broker_order_journal.json
