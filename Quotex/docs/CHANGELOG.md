@@ -1136,3 +1136,81 @@ inconsistency (cosmetic, not fixed).
 **Compatibility:** `analyzer.py`, `scanner.py`'s core loop, `backtest.py`, the confluence engine, `calculate_filter_score()`'s formula, the Dynamic Weight algorithm, and everything in `quotex/api_quotex/` remain byte-unchanged this phase. Verified via the same "settings overlay is a no-op at defaults" test used for the filter-score overrides.
 **Design decision (documented, not a deviation from correctness):** the original task text described passing `settings_store.get_effective_dynamic_weights()` directly as `generate_confluence_signal()`'s `dynamic_weights` argument. That would have silently discarded the existing live/precomputed dynamic-weight computation on every request. Implemented instead as a scaling layer on top of the already-computed weights (1.0× multiplier at default settings, 0 for disabled indicators, renormalized to sum 100) — preserves both "never modify the Dynamic Weight algorithm" and "byte-identical at default settings", which a direct replacement could not have guaranteed.
 **Not done (explicitly out of scope, per repeated instruction):** connecting the 3 new indicators to the confluence engine (Wick Rejection/Liquidity Sweep/False Breakout remain registered but not voting); Phase 8.
+
+
+## SignalPro Dashboard — Score Data Coverage Diagnostics
+
+**Added:** Filter Score now reports weighted input-data coverage separately
+from the existing 0–100 setup-quality score. Each score component includes
+an `available` flag, and API responses expose `score_data_coverage`,
+`score_available_weight`, and `score_total_weight`. The dashboard labels
+missing inputs as unavailable instead of implying that every missing input
+is a failed market gate. Existing score points, weights, mandatory gates,
+confidence calculations, and scanner ranking are unchanged.
+
+**Tests:** `tests/test_filter_score_data_coverage.py` — 3/3 passing;
+`tests/test_master_engine.py` — 4/4 passing. Python compilation and
+JavaScript syntax checks passed. Full browser/Quotex live-session validation
+was not performed in this environment.
+
+## SignalPro AI — Strategy and Signal Journal Update
+
+**Added:** `Pulse Trend 9/21` as a dedicated selectable Master Engine strategy. It
+uses EMA 9/21 direction, a closed-candle continuation check, RSI alignment,
+and ADX as an additional strength confirmation. Its evidence score is not a
+win-probability estimate. Existing 16 playbooks remain available.
+
+**Added:** persistent `SignalJournalStore` for qualified Auto Scanner
+recommendations, with candle-aware deduplication and a read-only
+`GET /api/signal-journal` endpoint. The History page now displays this server-side
+journal separately from browser-local signal history. Scanner journal entries
+are explicitly marked `UNVERIFIED_NO_BROKER_ORDER_ID`; they are recommendations,
+not executed trades, and are never counted as WIN/LOSS.
+
+**Added:** dynamic timeframe recommendations now expose a candidate expiry
+matching the selected chart timeframe and label it `UNVALIDATED_CANDIDATE`.
+This is an initial review hint only; expiry-specific out-of-sample OTC validation
+is still required before calling any duration optimal.
+
+**Preserved:** the existing analysis-only safety boundary; `place_order()` and
+`_send_order()` remain disabled. No automatic or manual trade execution was
+introduced. Existing strategies, scanner gates, and Filter Score formula were
+not changed.
+
+
+## SignalPro AI — Quotex Broker Result Journal and Payout-Aware Walk-Forward
+
+**Added:** The existing authenticated Quotex client now has read-only event
+callbacks attached for `order_opened`, `order_closed`, and the active-orders
+list. Broker order events are persisted separately in
+`webapp/broker_order_journal.json` and exposed through
+`GET /api/broker-order-journal`; the History page shows these broker records.
+No order placement was enabled.
+
+**Added:** A scanner recommendation is linked to a broker order only when
+there is exactly one candidate matching asset, CALL/PUT direction, actual
+entry timestamp inside the signal's entry window, and duration (when known).
+Ambiguous, unmatched, or missing-time orders remain in the broker journal but
+are not attributed to a SignalPro signal. A linked signal is marked WIN/LOSS/
+DRAW verified only after the Quotex `order_closed` event supplies a recognized
+settlement status. This verifies the broker order outcome; it does not prove
+that every manually placed trade was intended to follow that signal.
+
+**Changed:** `master_strategy_backtest.py` now evaluates offline signals using
+the next candle's open as entry and the selected expiry candle's close as the
+settlement proxy. It reports WIN/LOSS/TIE separately, applies an assumed payout
+for net return per unit, and can compare 1/2/5-candle expiry horizons. Reports default to separate offline report files; publishing rows into the
+live adaptive strategy evidence file requires the explicit `--apply-to-engine`
+flag, an explicit `--confirm-otc-dataset` acknowledgement, and at least 100
+OOS samples per eligible strategy.
+
+**Limitations:** No verified OTC historical CSV was present in the project
+workspace, so no empirical OTC win rate or optimal expiry is claimed. Offline
+backtest outcomes are simulations, not Quotex settlement records. Live broker
+event availability and account/session behavior still require validation in
+a connected Quotex session.
+
+**Privacy/runtime data:** The new broker order journal is git-ignored and
+remains a local runtime data file, like the scanner signal journal. Broker
+tracking only runs while SignalPro's authenticated Quotex WebSocket is
+connected; orders opened before tracking starts may appear as unmatched closes.
