@@ -184,9 +184,9 @@ import asset_timeframe_learning as _asset_timeframe_learning
 
 app = Flask(__name__)
 
-# Project-wide chart timeframe invariant. Trade expiry is configured
-# separately and must never be presented as a chart interval.
-TIMEFRAMES = ["1m"]
+# Web UI supports the three user-selectable chart intervals. Other
+# historical/backtest workflows retain their own explicit timeframe limits.
+TIMEFRAMES = ["1m", "2m", "3m"]
 
 _MASTER_CONFIG = {
     "mode": "adaptive",
@@ -1026,7 +1026,14 @@ async def _run_pipeline(
         # requires reporting "unavailable", not guessing.
 
         result["candle_start"] = _candle_start.isoformat() if _candle_start else None
-        result["entry_window_end"] = _next_boundary.isoformat() if _next_boundary else None
+        result["candle_close_at"] = _next_boundary.isoformat() if _next_boundary else None
+        result["pre_entry_alert_at"] = (_next_boundary - timedelta(seconds=10)).isoformat() if _next_boundary else None
+        result["entry_window_start"] = _next_boundary.isoformat() if _next_boundary else None
+        result["entry_window_seconds"] = 10
+        _entry_end = (_next_boundary + timedelta(seconds=10)) if _next_boundary else None
+        result["entry_window_end"] = _entry_end.isoformat() if _entry_end else None
+        result["trade_duration_start"] = _entry_end.isoformat() if _entry_end else None
+        result["trade_duration_end"] = (_entry_end + timedelta(seconds=_tf_secs)).isoformat() if (_entry_end and _tf_secs) else None
         if _next_boundary is not None:
             result["entry_window_source"] = "candle_timestamp"
             result["entry_window_unavailable_reason"] = None
@@ -2054,11 +2061,16 @@ def api_scanner_diagnostics():
 @app.route("/api/scanner/start", methods=["POST"])
 def api_scanner_start():
     data = request.get_json(silent=True) or {}
-    timeframes = data.get("timeframes") or ["1m"]
-    invalid = [tf for tf in timeframes if tf != "1m"]
+    allowed_timeframes = {"1m", "2m", "3m"}
+    saved_timeframes = (settings_store.get().get("scanner", {}) or {}).get("enabled_timeframes") or ["1m"]
+    timeframes = data.get("timeframes") or saved_timeframes
+    if not isinstance(timeframes, list) or not timeframes:
+        return jsonify({"error": "Choose at least one timeframe (1M, 2M or 3M)."}), 400
+    invalid = [tf for tf in timeframes if tf not in allowed_timeframes]
     if invalid:
-        return jsonify({"error": "This workspace is configured for 1-minute charts only.",
+        return jsonify({"error": "Supported scanner timeframes are 1M, 2M and 3M.",
                         "invalid_timeframes": invalid}), 400
+    timeframes = list(dict.fromkeys(timeframes))
 
     # Step 4/6 + Finding B fix — Live Asset Availability: refresh live OTC
     # availability from Quotex immediately before starting, ALWAYS — the
@@ -2197,19 +2209,22 @@ def api_scanner_settings_reset():
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _normalize_project_timeframe(settings: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep imported/legacy settings aligned with the fixed 1m chart contract."""
+    """Normalize timeframe preferences without overriding user selections."""
     current = settings or {}
     general = current.setdefault("general", {})
     scanner_cfg = current.setdefault("scanner", {})
     strategy_cfg = current.setdefault("strategy_engine", {})
-    changed = (general.get("default_timeframe") != "1m"
-               or scanner_cfg.get("enabled_timeframes") != ["1m"]
-               or strategy_cfg.get("chart_timeframe") != "1m")
-    general["default_timeframe"] = "1m"
-    scanner_cfg["enabled_timeframes"] = ["1m"]
-    strategy_cfg["chart_timeframe"] = "1m"
-    if changed:
-        return settings_store.update({"general": general, "scanner": scanner_cfg, "strategy_engine": strategy_cfg})
+    allowed = {"1m", "2m", "3m"}
+    selected = scanner_cfg.get("enabled_timeframes") or ["1m"]
+    if not isinstance(selected, list):
+        selected = ["1m"]
+    selected = list(dict.fromkeys(tf for tf in selected if tf in allowed)) or ["1m"]
+    general.setdefault("default_timeframe", "1m")
+    scanner_cfg["enabled_timeframes"] = selected
+    strategy_cfg["chart_timeframe"] = general.get("default_timeframe", "1m")
+    if strategy_cfg["chart_timeframe"] not in allowed:
+        strategy_cfg["chart_timeframe"] = "1m"
+        general["default_timeframe"] = "1m"
     return current
 
 
@@ -2219,11 +2234,13 @@ def api_settings():
         return jsonify(_normalize_project_timeframe(settings_store.get()))
     patch = request.get_json(silent=True) or {}
     try:
-        # Chart interval is a project-wide invariant, not a user-selectable chart setting.
-        patch.setdefault("general", {})["default_timeframe"] = "1m"
-        patch.setdefault("scanner", {})["enabled_timeframes"] = ["1m"]
-        patch.setdefault("strategy_engine", {})["chart_timeframe"] = "1m"
-        return jsonify(settings_store.update(patch))
+        scanner_patch = patch.get("scanner", {}) if isinstance(patch, dict) else {}
+        if "enabled_timeframes" in scanner_patch:
+            selected = scanner_patch.get("enabled_timeframes")
+            if not isinstance(selected, list) or not selected or any(tf not in {"1m", "2m", "3m"} for tf in selected):
+                return jsonify({"error": "Choose one or more supported timeframes: 1m, 2m, 3m."}), 400
+            scanner_patch["enabled_timeframes"] = list(dict.fromkeys(selected))
+        return jsonify(_normalize_project_timeframe(settings_store.update(patch)))
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"Settings update failed: {e}"}), 400
 
@@ -2264,10 +2281,12 @@ def api_settings_import():
     data = request.get_json(silent=True) or {}
     try:
         settings_store.create_backup(reason="pre-import")
-        data.setdefault("general", {})["default_timeframe"] = "1m"
-        data.setdefault("scanner", {})["enabled_timeframes"] = ["1m"]
-        data.setdefault("strategy_engine", {})["chart_timeframe"] = "1m"
-        return jsonify(settings_store.import_settings(data))
+        scanner_cfg = data.setdefault("scanner", {})
+        selected = scanner_cfg.get("enabled_timeframes", ["1m"])
+        if not isinstance(selected, list) or not selected or any(tf not in {"1m", "2m", "3m"} for tf in selected):
+            return jsonify({"error": "Imported scanner timeframes must be 1m, 2m or 3m."}), 400
+        scanner_cfg["enabled_timeframes"] = list(dict.fromkeys(selected))
+        return jsonify(_normalize_project_timeframe(settings_store.import_settings(data)))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:  # noqa: BLE001

@@ -89,7 +89,7 @@ def _default_settings() -> Dict[str, Any]:
             # explicit route-call args always win).
             "scanner_enabled": True,       # False blocks new starts only; never force-stops a running scan
             "enabled_assets": [],          # empty = full OTC asset list (unchanged behavior)
-            "enabled_timeframes": ["1m"],  # SignalPro primary scan intervals
+            "enabled_timeframes": ["1m"],  # User-selectable: 1m, 2m, 3m
             "scan_interval": 30,           # shortest interval exposed by the scanner settings UI; full cycle may take longer
             "minimum_filter_score": 0.0,   # 0 = no extra gate beyond the existing mandatory_pass check
             "top_signals": None,           # None = ScannerConfig.top_n default (10)
