@@ -16,6 +16,7 @@ class FilterScoreDataCoverageTests(unittest.TestCase):
         self.assertEqual(result["score_total_weight"], 100.0)
         self.assertFalse(result["filter_breakdown"]["payout"]["available"])
         self.assertFalse(result["filter_breakdown"]["multi_timeframe"]["available"])
+        self.assertIsNone(result["observed_score"])
 
     def test_fully_observed_inputs_report_full_coverage(self):
         indicators = {
@@ -43,6 +44,7 @@ class FilterScoreDataCoverageTests(unittest.TestCase):
         self.assertEqual(result["score_data_coverage"], 100.0)
         self.assertEqual(result["score_available_weight"], 100.0)
         self.assertEqual(result["filter_score"], 100.0)
+        self.assertEqual(result["observed_score"], 100.0)
         self.assertTrue(all(x["available"] for x in result["filter_breakdown"].values()))
 
     def test_coverage_is_additive_and_does_not_reweight_existing_score(self):
@@ -52,6 +54,9 @@ class FilterScoreDataCoverageTests(unittest.TestCase):
         # Existing scoring semantics remain intact, including neutral 8-point
         # placeholders for unavailable SR and MTF inputs.
         self.assertEqual(result["filter_score"], 51.0)
+        # Diagnostic normalization is additive and is not substituted for
+        # the raw score or used to relax mandatory gates.
+        self.assertEqual(result["observed_score"], 100.0)
 
 
 if __name__ == "__main__":

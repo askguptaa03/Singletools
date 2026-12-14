@@ -115,3 +115,58 @@ def test_multiple_candidate_signals_are_marked_ambiguous(tmp_path):
     row = store.record_broker_open(order)
     assert row["signal_id"] is None
     assert row["signal_match_status"] == "UNMATCHED_AMBIGUOUS_MULTIPLE_SIGNALS"
+
+
+def test_broker_settlements_automatically_rebuild_master_performance(tmp_path):
+    import json
+
+    store = SignalJournalStore(str(tmp_path / "journal.json"))
+    signal = store.record("EURUSD_otc", "1m", _result())
+    opened = SimpleNamespace(
+        order_id="req-auto", broker_order_id="broker-auto", asset="EURUSD_otc",
+        amount=1.0, direction=SimpleNamespace(value="call"), duration=60,
+        status=SimpleNamespace(value="open"), placed_at=datetime(2026, 12, 13, 12, 0, 30, tzinfo=timezone.utc),
+        expires_at=None, open_price=1.1, close_price=None, profit=None, payout=None, uid=7,
+    )
+    store.record_broker_open(opened)
+    closed = SimpleNamespace(
+        order_id="req-auto", broker_order_id="broker-auto", asset="EURUSD_otc",
+        amount=1.0, direction=SimpleNamespace(value="call"), duration=60,
+        status=SimpleNamespace(value="win"), placed_at=opened.placed_at,
+        expires_at=datetime(2026, 12, 13, 12, 1, 30, tzinfo=timezone.utc),
+        open_price=1.1, close_price=1.2, profit=0.8, payout=80.0, uid=7,
+    )
+    store.record_broker_close(closed)
+    path = tmp_path / "master_strategy_performance.json"
+    data = json.loads(path.read_text())
+    strategy = data["broker_observed"]["strategies"]["pulse_trend_9_21"]
+    pair = data["broker_observed"]["strategy_pairs"]["pulse_trend_9_21::EURUSD_otc"]
+    assert strategy["samples"] == 1
+    assert strategy["wins"] == 1
+    assert strategy["observed_win_rate_pct"] == 100.0
+    assert strategy["net_profit"] == 0.8
+    assert pair["samples"] == 1
+    assert data["results"] == {}
+    assert strategy["attribution"] == "automatic_correlation_not_user_confirmed"
+
+    # Duplicate close events must not inflate the count.
+    store.record_broker_close(closed)
+    data = json.loads(path.read_text())
+    assert data["broker_observed"]["verified_correlations"] == 1
+
+
+def test_automatic_collector_preserves_legacy_walk_forward_rows(tmp_path):
+    import json
+
+    performance_path = tmp_path / "master_strategy_performance.json"
+    performance_path.write_text(json.dumps({
+        "pulse_trend_9_21": {
+            "strategy": "pulse_trend_9_21", "timeframe": "1m",
+            "oos_samples": 120, "oos_accuracy": 57.5,
+            "eligible_for_adaptive_bonus": True,
+        }
+    }))
+    store = SignalJournalStore(str(tmp_path / "journal.json"))
+    data = json.loads(performance_path.read_text())
+    assert data["results"]["pulse_trend_9_21"]["oos_samples"] == 120
+    assert data["results"]["pulse_trend_9_21"]["eligible_for_adaptive_bonus"] is True
