@@ -55,7 +55,7 @@ def _default_settings() -> Dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "general": {
-            "default_timeframe": "5m",
+            "default_timeframe": "1m",
             "default_asset": "EURUSD_otc",
             "refresh_interval_seconds": 30,
             "scanner_speed": "normal",   # "slow" | "normal" | "fast"
@@ -89,7 +89,7 @@ def _default_settings() -> Dict[str, Any]:
             # explicit route-call args always win).
             "scanner_enabled": True,       # False blocks new starts only; never force-stops a running scan
             "enabled_assets": [],          # empty = full OTC asset list (unchanged behavior)
-            "enabled_timeframes": ["1m", "2m", "3m", "5m"],  # SignalPro primary scan intervals
+            "enabled_timeframes": ["1m"],  # SignalPro primary scan intervals
             "scan_interval": 30,           # shortest interval exposed by the scanner settings UI; full cycle may take longer
             "minimum_filter_score": 0.0,   # 0 = no extra gate beyond the existing mandatory_pass check
             "top_signals": None,           # None = ScannerConfig.top_n default (10)
@@ -100,6 +100,18 @@ def _default_settings() -> Dict[str, Any]:
             "min_indicator_sample_size": 100,
             "auto_weight_update": False,
             "normalize_weights": True,
+        },
+        "strategy_engine": {
+            "mode": "adaptive",
+            "strategy": "exhaustion_reversal",
+            "quality_mode": "balanced",
+            "chart_timeframe": "1m",
+            "featured_strategy": "exhaustion_reversal",
+        },
+        "risk_controls": {
+            "verified_loss_streak_pause_enabled": True,
+            "verified_loss_streak_limit": 3,
+            "paper_trading_enabled": True,
         },
         "ui_preferences": {
             "theme": "dark",
@@ -232,6 +244,10 @@ class SettingsStore:
         if index < 0 or index >= len(backups):
             raise IndexError(f"No backup at index {index} (have {len(backups)})")
         restored = backups[index]["settings"]
+        # Preserve the current state before overwriting it. Keep the selected
+        # backup snapshot in memory first because adding a new backup may
+        # trim the oldest entry when the bounded backup list is full.
+        self.create_backup(reason="pre-restore")
         self._write(restored)
         return restored
 

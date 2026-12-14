@@ -116,6 +116,7 @@ from adaptive_calibration import (
 from api_quotex.constants import ASSETS, TIMEFRAMES as _TF_SECONDS_MAP
 from scanner import ScannerEngine, ScannerConfig
 from signal_journal_store import SignalJournalStore, attach_broker_event_callbacks
+from paper_trading_store import PaperTradingStore
 from master_engine import (
     analyze as analyze_master,
     strategy_catalog as master_strategy_catalog,
@@ -137,6 +138,8 @@ import indicator_registry as ind_registry
 # Phase 8.4.3 — ValidationEngine. Same additive-infrastructure guarantee as
 # the Phase 7.4 imports above: does not touch analyzer.py, backtest.py,
 # scanner.py, indicator_registry.py, indicators.py, or the Quotex API.
+from master_strategy_backtest_engine import MasterStrategyBacktestEngine
+
 from validation_engine import (
     ValidationEngine,
     STOPPED as _VAL_STOPPED, VALIDATION_CANDLE_OPTIONS,
@@ -181,11 +184,9 @@ import asset_timeframe_learning as _asset_timeframe_learning
 
 app = Flask(__name__)
 
-# SignalPro supported chart intervals for the scanner/analyzer UI.
-# Short trade expiries (5s/10s/15s) are NOT chart timeframes and are
-# intentionally not listed here. The current Quotex client enforces a
-# 30-second minimum order duration.
-TIMEFRAMES = ["30s", "1m", "2m", "3m", "5m"]
+# Project-wide chart timeframe invariant. Trade expiry is configured
+# separately and must never be presented as a chart interval.
+TIMEFRAMES = ["1m"]
 
 _MASTER_CONFIG = {
     "mode": "adaptive",
@@ -325,6 +326,36 @@ def _drop_forming_candle(df, timeframe: str):
     if boundary > datetime.now(timezone.utc) and len(df) > 1:
         return df.iloc[:-1]
     return df
+
+
+def _last_closed_candle_age_seconds(df, timeframe: str) -> Optional[float]:
+    """Return age since the last candle's close boundary, or None if unknown."""
+    if df is None or df.empty:
+        return None
+    tf_secs = _TF_SECONDS_MAP.get(timeframe)
+    if not tf_secs:
+        return None
+    try:
+        value = df.index[-1]
+        if hasattr(value, "to_pydatetime"):
+            value = value.to_pydatetime()
+        if isinstance(value, (int, float)):
+            numeric = float(value)
+            if numeric < 100_000_000:
+                return None  # a positional index is not a candle timestamp
+            if numeric > 100_000_000_000:
+                numeric /= 1000.0  # millisecond epoch
+            stamp = datetime.fromtimestamp(numeric, tz=timezone.utc)
+        elif isinstance(value, str):
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            stamp = value
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        closed_at = stamp + timedelta(seconds=tf_secs)
+        return max(0.0, (datetime.now(timezone.utc) - closed_at).total_seconds())
+    except Exception:
+        return None
 
 
 # ── Timing helpers ────────────────────────────────────────────────────────────
@@ -607,6 +638,13 @@ async def _run_pipeline(
         # numbers and must not be collapsed into one.
         _candles_returned_raw = len(df)
         df = _drop_forming_candle(df, timeframe)
+        candle_age = _last_closed_candle_age_seconds(df, timeframe)
+        if candle_age is not None and candle_age > (3 * _TF_SECONDS_MAP.get(timeframe, 60)):
+            return {
+                "error": f"Latest closed candle is stale ({int(candle_age)}s old). Analysis is paused until fresh market data arrives.",
+                "failure_category": "stale_candle",
+                "data_freshness": {"last_closed_candle_age_seconds": round(candle_age, 1), "maximum_age_seconds": 3 * _TF_SECONDS_MAP.get(timeframe, 60)},
+            }
 
         otc_settings = cfg.get_indicator_settings(asset)
         indicators = calculate_all(
@@ -826,6 +864,12 @@ async def _run_pipeline(
             # are three different numbers and must not be conflated.
             "candles_requested": cfg.CANDLE_COUNT,
             "candles_returned_raw": _candles_returned_raw,
+            "data_freshness": {
+                "status": "FRESH" if candle_age is not None else "UNKNOWN",
+                "last_closed_candle_timestamp": str(df.index[-1]) if len(df.index) else None,
+                "last_closed_candle_age_seconds": round(candle_age, 1) if candle_age is not None else None,
+                "maximum_age_seconds": 3 * _TF_SECONDS_MAP.get(timeframe, 60),
+            },
             "trend": indicators.get("direction"),
             "confluence": {
                 "signal": confluence["signal"],
@@ -902,6 +946,7 @@ async def _run_pipeline(
             config=_filter_overrides,
         )
         result["filter_score"] = filter_result["filter_score"]
+        result["observed_score"] = filter_result.get("observed_score")
         result["mandatory_pass"] = filter_result["mandatory_pass"]
         result["passed_filters"] = filter_result["passed_filters"]
         result["failed_filters"] = filter_result["failed_filters"]
@@ -1035,6 +1080,26 @@ async def _run_pipeline(
                 "historical_evidence_used": False,
             }
         result["master_analysis"] = master_analysis
+        # The shared playbook engine is the primary signal source in Auto
+        # Adaptive / My Strategy modes. Preserve the legacy 13-factor vote
+        # separately for diagnostics; scanner and Manual Analyzer now read
+        # the same selected playbook decision from `confluence`.
+        if _master_cfg.get("mode", "adaptive") != "13-factor":
+            legacy_vote = dict(result.get("confluence") or {})
+            result["legacy_confluence"] = legacy_vote
+            strategy_signal = str(master_analysis.get("signal") or "WAIT").upper()
+            if strategy_signal not in ("BUY", "SELL"):
+                strategy_signal = "WAIT"
+            evidence = master_analysis.get("confidence_score")
+            try:
+                evidence = max(0.0, min(100.0, float(evidence or 0)))
+            except (TypeError, ValueError):
+                evidence = 0.0
+            result["confluence"] = {**legacy_vote, "signal": strategy_signal,
+                                    "confidence": round(evidence, 1),
+                                    "score_kind": "strategy_evidence"}
+            result["strategy_mode_active"] = True
+            result["agree"] = strategy_signal == legacy_vote.get("signal")
 
         print(f"[PERF] ── pipeline done  total={_ts() - t0:.2f}s ──\n")
         return result
@@ -1054,6 +1119,33 @@ async def _run_pipeline(
 # itself changed — only its position in this file.
 _SETTINGS_PATH = str(_WEBAPP_DIR / "settings.json")
 settings_store = SettingsStore(_SETTINGS_PATH)
+try:
+    _saved_strategy_cfg = settings_store.get().get("strategy_engine", {}) or {}
+    _MASTER_CONFIG.update({
+        "mode": _saved_strategy_cfg.get("mode", _MASTER_CONFIG["mode"]),
+        "strategy": _saved_strategy_cfg.get("strategy", "exhaustion_reversal"),
+        "quality_mode": _saved_strategy_cfg.get("quality_mode", _MASTER_CONFIG["quality_mode"]),
+    })
+except Exception:
+    pass
+
+
+def _verified_loss_streak() -> int:
+    """Consecutive verified Quotex losses; never infer from recommendations."""
+    try:
+        rows = _signal_journal_store.list_broker_orders(limit=500).get("orders", [])
+        streak = 0
+        for row in rows:  # journal returns newest first
+            if not row.get("result_verified"):
+                continue
+            outcome = str(row.get("result_status", "")).upper()
+            if outcome == "LOSS":
+                streak += 1
+            elif outcome in ("WIN", "DRAW"):
+                break
+        return streak
+    except Exception:
+        return 0
 
 
 # ─── Phase 7: Smart Scanner ────────────────────────────────────────────────
@@ -1071,6 +1163,7 @@ _signal_journal_store = SignalJournalStore(
     _SIGNAL_JOURNAL_PATH,
     broker_orders_path=str(_WEBAPP_DIR / "broker_order_journal.json"),
 )
+_paper_trading_store = PaperTradingStore(str(_WEBAPP_DIR / "paper_trades.json"))
 
 
 def _attach_broker_order_tracking(fetcher: Any) -> None:
@@ -1141,6 +1234,9 @@ async def _backtest_fetch_candles(asset: str, timeframe: str, count: int):
 
 
 _backtest_engine = BacktestEngine(fetch_candles=_backtest_fetch_candles)
+_master_strategy_backtest_engine = MasterStrategyBacktestEngine(
+    fetch_candles=lambda asset, timeframe, count: _run_bg(_backtest_fetch_candles(asset, "1m", count), timeout=180.0)
+)
 
 
 # ─── Phase 8.4.3: Validation Engine ─────────────────────────────────────────
@@ -1398,6 +1494,10 @@ def api_signal():
             result["asset_status"] = _run_bg(_get_live_asset_status(asset), timeout=10.0)
         except Exception:
             result["asset_status"] = "unknown"  # never guess/fabricate on failure
+    try:
+        _signal_journal_store.record(asset, timeframe, result)
+    except Exception:
+        pass  # journaling must never break analysis responses
     return jsonify(_json_safe(result))
 
 
@@ -1596,39 +1696,98 @@ async def _fetch_current_prices(assets: list) -> dict:
 
 @app.route("/api/master/config", methods=["GET", "POST"])
 def api_master_config():
-    """Read/update the shared Master Analyzer/Scanner configuration."""
+    """Shared, persisted configuration for Auto Scanner, Manual Scanner and Analyzer."""
     global _MASTER_CONFIG
     if request.method == "GET":
         return jsonify({
             **_MASTER_CONFIG,
-            "modes": list(MASTER_ANALYSIS_MODES),
+            "modes": ["adaptive", "selected-strategy", "13-factor"],
             "quality_modes": list(MASTER_QUALITY_MODES),
             "strategies": master_strategy_catalog(),
+            "featured_strategy": "exhaustion_reversal",
+            "chart_timeframe": "1m",
         })
 
     data = request.get_json(silent=True) or {}
-    mode = str(data.get("mode", _MASTER_CONFIG["mode"])).lower()
+    raw_mode = str(data.get("mode", _MASTER_CONFIG["mode"])).lower()
+    mode_aliases = {"auto-adaptive": "adaptive", "auto": "adaptive",
+                    "my-strategy": "selected-strategy", "manual": "selected-strategy"}
+    mode = mode_aliases.get(raw_mode, raw_mode)
     quality = str(data.get("quality_mode", _MASTER_CONFIG["quality_mode"])).lower()
-    strategy = data.get("strategy") or None
+    strategy = data.get("strategy", _MASTER_CONFIG.get("strategy")) or None
 
     if mode not in MASTER_ANALYSIS_MODES:
         return jsonify({"error": f"Invalid master mode: {mode}"}), 400
     if quality not in MASTER_QUALITY_MODES:
         return jsonify({"error": f"Invalid quality mode: {quality}"}), 400
-
     valid_ids = {x["id"] for x in master_strategy_catalog()}
     if strategy is not None and strategy not in valid_ids:
         return jsonify({"error": f"Invalid strategy: {strategy}"}), 400
     if mode == "selected-strategy" and strategy is None:
-        return jsonify({"error": "selected-strategy requires a strategy."}), 400
+        return jsonify({"error": "My Strategy mode requires a selected strategy."}), 400
 
-    _MASTER_CONFIG = {"mode": mode, "strategy": strategy, "quality_mode": quality}
+    _MASTER_CONFIG = {"mode": mode, "strategy": strategy or "exhaustion_reversal", "quality_mode": quality}
+    try:
+        settings_store.update({"strategy_engine": {
+            **_MASTER_CONFIG, "chart_timeframe": "1m",
+            "featured_strategy": "exhaustion_reversal"}})
+    except Exception as exc:
+        return jsonify({"error": f"Could not persist strategy settings: {exc}"}), 500
     return jsonify({
         **_MASTER_CONFIG,
-        "modes": list(MASTER_ANALYSIS_MODES),
+        "modes": ["adaptive", "selected-strategy", "13-factor"],
         "quality_modes": list(MASTER_QUALITY_MODES),
         "strategies": master_strategy_catalog(),
+        "featured_strategy": "exhaustion_reversal",
+        "chart_timeframe": "1m",
     })
+
+
+@app.route("/api/strategy-performance", methods=["GET"])
+def api_strategy_performance():
+    """Show only observed, verified broker settlements linked to strategy signals.
+
+    This is an observed-correlation dashboard, not an independently validated
+    win-rate claim: signal attribution is not user-confirmed in the current app.
+    """
+    try:
+        signals = _signal_journal_store.list(limit=500).get("signals", [])
+        by_id = {x.get("signal_id"): x for x in signals if x.get("signal_id")}
+        orders = _signal_journal_store.list_broker_orders(limit=500).get("orders", [])
+        stats = {}
+        for order in orders:
+            if not order.get("result_verified") or not order.get("signal_id"):
+                continue
+            signal = by_id.get(order.get("signal_id"))
+            if not signal or not signal.get("strategy"):
+                continue
+            key = signal["strategy"]
+            row = stats.setdefault(key, {"strategy": key, "strategy_label": signal.get("strategy_label") or key,
+                                         "wins": 0, "losses": 0, "draws": 0, "verified_correlations": 0})
+            result = str(order.get("result_status", "")).upper()
+            if result == "WIN": row["wins"] += 1
+            elif result == "LOSS": row["losses"] += 1
+            elif result == "DRAW": row["draws"] += 1
+            row["verified_correlations"] += 1
+        for row in stats.values():
+            decided = row["wins"] + row["losses"]
+            row["observed_win_rate_pct"] = round(row["wins"] / decided * 100, 2) if decided else None
+        oos_data = {}
+        oos_path = _MARKET_DIR / "master_strategy_performance.json"
+        try:
+            loaded = json.loads(oos_path.read_text(encoding="utf-8"))
+            oos_data = loaded.get("results", loaded) if isinstance(loaded, dict) else {}
+        except Exception:
+            oos_data = {}
+        eligible_oos = [row for row in oos_data.values() if isinstance(row, dict)
+                        and row.get("eligible_for_adaptive_bonus") and int(row.get("oos_samples", 0) or 0) >= 100]
+        return jsonify({"strategies": list(stats.values()),
+                        "oos_validation": {"eligible_strategies": len(eligible_oos),
+                                           "available": bool(eligible_oos),
+                                           "source_file": "master_strategy_performance.json"},
+                        "note": "Verified broker settlements are real; linking them to a strategy is automatic correlation, not user-confirmed attribution. These figures are not OOS backtest results or a guaranteed strategy win rate."})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "strategies": []}), 500
 
 @app.route("/api/live-prices")
 def api_live_prices():
@@ -1794,10 +1953,59 @@ def api_broker_order_journal():
     return jsonify(_signal_journal_store.list_broker_orders(limit=limit))
 
 
+@app.route("/api/paper-trades", methods=["GET", "POST"])
+def api_paper_trades():
+    """User-marked paper outcomes; intentionally separate from broker results."""
+    if request.method == "GET":
+        return jsonify(_paper_trading_store.list(limit=request.args.get("limit", 200)))
+    data = request.get_json(silent=True) or {}
+    signal_id = str(data.get("signal_id") or "").strip()
+    if not signal_id:
+        return jsonify({"error": "signal_id is required"}), 400
+    signals = _signal_journal_store.list(limit=500).get("signals", [])
+    signal = next((x for x in signals if x.get("signal_id") == signal_id), None)
+    if signal is None:
+        return jsonify({"error": "Signal not found in the recommendation journal"}), 404
+    try:
+        row = _paper_trading_store.mark(signal, data.get("outcome"), data.get("note", ""))
+        return jsonify({"ok": True, "trade": row})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/risk/status", methods=["GET"])
+def api_risk_status():
+    """Read-only shared risk guard status for the client-side Auto Scanner."""
+    try:
+        risk = settings_store.get().get("risk_controls", {}) or {}
+        enabled = bool(risk.get("verified_loss_streak_pause_enabled", True))
+        limit = max(1, min(20, int(risk.get("verified_loss_streak_limit", 3))))
+        streak = _verified_loss_streak()
+        return jsonify({"risk_guard": {"enabled": enabled, "verified_loss_streak": streak,
+                                      "limit": limit, "source": "verified Quotex order_closed events only"}})
+    except Exception:
+        return jsonify({"risk_guard": {"enabled": False, "verified_loss_streak": None,
+                                        "source": "unavailable"}})
+
+
 @app.route("/api/scanner/status")
 def api_scanner_status():
-    """Scanner lifecycle state, metrics, history, and recent events."""
-    return jsonify(_scanner.get_status())
+    """Scanner lifecycle plus verified-loss-streak protection metadata."""
+    status = _scanner.get_status()
+    try:
+        risk = settings_store.get().get("risk_controls", {}) or {}
+        enabled = bool(risk.get("verified_loss_streak_pause_enabled", True))
+        limit = max(1, min(20, int(risk.get("verified_loss_streak_limit", 3))))
+        streak = _verified_loss_streak()
+        if enabled and streak >= limit and status.get("running") and not status.get("paused"):
+            _scanner.pause()
+            status = _scanner.get_status()
+            status["risk_pause_triggered"] = True
+        status["risk_guard"] = {"enabled": enabled, "verified_loss_streak": streak,
+                                "limit": limit, "source": "verified Quotex order_closed events only"}
+    except Exception:
+        status["risk_guard"] = {"enabled": False, "verified_loss_streak": None, "source": "unavailable"}
+    return jsonify(status)
 
 
 @app.route("/api/scanner/results")
@@ -1846,11 +2054,11 @@ def api_scanner_diagnostics():
 @app.route("/api/scanner/start", methods=["POST"])
 def api_scanner_start():
     data = request.get_json(silent=True) or {}
-    timeframes = data.get("timeframes")
-    if timeframes:
-        invalid = [tf for tf in timeframes if tf not in TIMEFRAMES]
-        if invalid:
-            return jsonify({"error": f"Invalid timeframe(s): {invalid}"}), 400
+    timeframes = data.get("timeframes") or ["1m"]
+    invalid = [tf for tf in timeframes if tf != "1m"]
+    if invalid:
+        return jsonify({"error": "This workspace is configured for 1-minute charts only.",
+                        "invalid_timeframes": invalid}), 400
 
     # Step 4/6 + Finding B fix — Live Asset Availability: refresh live OTC
     # availability from Quotex immediately before starting, ALWAYS — the
@@ -1988,12 +2196,33 @@ def api_scanner_settings_reset():
 # logic lives here — every route is a direct pass-through.
 # ═══════════════════════════════════════════════════════════════════════════
 
+def _normalize_project_timeframe(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep imported/legacy settings aligned with the fixed 1m chart contract."""
+    current = settings or {}
+    general = current.setdefault("general", {})
+    scanner_cfg = current.setdefault("scanner", {})
+    strategy_cfg = current.setdefault("strategy_engine", {})
+    changed = (general.get("default_timeframe") != "1m"
+               or scanner_cfg.get("enabled_timeframes") != ["1m"]
+               or strategy_cfg.get("chart_timeframe") != "1m")
+    general["default_timeframe"] = "1m"
+    scanner_cfg["enabled_timeframes"] = ["1m"]
+    strategy_cfg["chart_timeframe"] = "1m"
+    if changed:
+        return settings_store.update({"general": general, "scanner": scanner_cfg, "strategy_engine": strategy_cfg})
+    return current
+
+
 @app.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
     if request.method == "GET":
-        return jsonify(settings_store.get())
+        return jsonify(_normalize_project_timeframe(settings_store.get()))
     patch = request.get_json(silent=True) or {}
     try:
+        # Chart interval is a project-wide invariant, not a user-selectable chart setting.
+        patch.setdefault("general", {})["default_timeframe"] = "1m"
+        patch.setdefault("scanner", {})["enabled_timeframes"] = ["1m"]
+        patch.setdefault("strategy_engine", {})["chart_timeframe"] = "1m"
         return jsonify(settings_store.update(patch))
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"Settings update failed: {e}"}), 400
@@ -2001,6 +2230,7 @@ def api_settings():
 
 @app.route("/api/settings/reset", methods=["POST"])
 def api_settings_reset():
+    settings_store.create_backup(reason="pre-reset")
     return jsonify(settings_store.reset())
 
 
@@ -2016,7 +2246,8 @@ def api_settings_backups_restore():
     if index is None:
         return jsonify({"error": "Missing required field 'index'"}), 400
     try:
-        return jsonify(settings_store.restore_backup(int(index)))
+        restored = settings_store.restore_backup(int(index))
+        return jsonify(_normalize_project_timeframe(restored))
     except IndexError as e:
         return jsonify({"error": str(e)}), 404
     except Exception as e:  # noqa: BLE001
@@ -2025,13 +2256,17 @@ def api_settings_backups_restore():
 
 @app.route("/api/settings/export", methods=["GET"])
 def api_settings_export():
-    return jsonify(settings_store.export_settings())
+    return jsonify(_normalize_project_timeframe(settings_store.export_settings()))
 
 
 @app.route("/api/settings/import", methods=["POST"])
 def api_settings_import():
     data = request.get_json(silent=True) or {}
     try:
+        settings_store.create_backup(reason="pre-import")
+        data.setdefault("general", {})["default_timeframe"] = "1m"
+        data.setdefault("scanner", {})["enabled_timeframes"] = ["1m"]
+        data.setdefault("strategy_engine", {})["chart_timeframe"] = "1m"
         return jsonify(settings_store.import_settings(data))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2107,15 +2342,15 @@ def api_backtest_run():
         assets = data.get("assets") or _asset_choices()["otc"]
         if not isinstance(assets, list) or not all(isinstance(a, str) for a in assets):
             return jsonify({"ok": False, "error": "'assets' must be a list of asset symbol strings."}), 400
-        timeframe = str(data.get("timeframe", cfg.PRIMARY_TIMEFRAME))
+        timeframe = str(data.get("timeframe", "1m"))
         candle_count = int(data.get("candle_count", settings_store.get()["backtest"]["min_candles"]))
         lookahead = int(data.get("lookahead", 4))
     except (TypeError, ValueError) as e:
         return jsonify({"ok": False, "error": f"Invalid request body: {e}"}), 400
 
     # 400 — semantically invalid but well-typed input.
-    if timeframe not in TIMEFRAMES:
-        return jsonify({"ok": False, "error": f"Invalid timeframe '{timeframe}'. Must be one of {TIMEFRAMES}."}), 400
+    if timeframe != "1m":
+        return jsonify({"ok": False, "error": "This project is configured for 1m chart timeframe only."}), 400
     # P0 fix — Unknown Asset: Backtest is historical work, so the static
     # ASSETS reference dict remains a valid universe on its own (an asset
     # need not be currently open/live to have historical candles). Fix is
@@ -2296,6 +2531,54 @@ def api_backtest_save_weights():
 # or writes a dynamic weight, never touches voting.
 # ═══════════════════════════════════════════════════════════════════════════
 
+@app.route("/api/master-strategy-backtest/run", methods=["POST"])
+def api_master_strategy_backtest_run():
+    data = request.get_json(silent=True) or {}
+    assets = data.get("assets") or _asset_choices()["otc"]
+    if not isinstance(assets, list) or not all(isinstance(a, str) for a in assets):
+        return jsonify({"ok": False, "error": "assets must be a list of symbols."}), 400
+    allowed = set(_asset_choices()["otc"])
+    invalid = [a for a in assets if a not in allowed]
+    if invalid:
+        return jsonify({"ok": False, "error": f"Unknown assets: {invalid}"}), 400
+    try:
+        count = int(data.get("candle_count", 1000))
+        horizon = int(data.get("horizon", 1))
+        payout = float(data.get("payout_pct", 80.0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid backtest settings."}), 400
+    result = _master_strategy_backtest_engine.start(assets, count, horizon, payout)
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+@app.route("/api/master-strategy-backtest/status", methods=["GET"])
+def api_master_strategy_backtest_status():
+    return jsonify(_master_strategy_backtest_engine.status())
+
+
+@app.route("/api/master-strategy-backtest/results", methods=["GET"])
+def api_master_strategy_backtest_results():
+    return jsonify(_master_strategy_backtest_engine.results())
+
+
+@app.route("/api/master-strategy-backtest/pause", methods=["POST"])
+def api_master_strategy_backtest_pause():
+    result = _master_strategy_backtest_engine.pause()
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+@app.route("/api/master-strategy-backtest/resume", methods=["POST"])
+def api_master_strategy_backtest_resume():
+    result = _master_strategy_backtest_engine.resume()
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+@app.route("/api/master-strategy-backtest/stop", methods=["POST"])
+def api_master_strategy_backtest_stop():
+    result = _master_strategy_backtest_engine.stop()
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
 @app.route("/api/validation/run", methods=["POST"])
 def api_validation_run():
     data = request.get_json(silent=True) or {}
@@ -2307,7 +2590,7 @@ def api_validation_run():
             not isinstance(explicit_assets, list) or not all(isinstance(a, str) for a in explicit_assets)
         ):
             return jsonify({"ok": False, "error": "'assets' must be a list of asset symbol strings."}), 400
-        timeframes = data.get("timeframes") or [cfg.PRIMARY_TIMEFRAME]
+        timeframes = data.get("timeframes") or ["1m"]
         if not isinstance(timeframes, list) or not all(isinstance(t, str) for t in timeframes):
             return jsonify({"ok": False, "error": "'timeframes' must be a list of timeframe strings."}), 400
         # Phase 10.1: default (when 'indicators' is omitted) is now the
@@ -2354,9 +2637,10 @@ def api_validation_run():
         assets = sorted(live_symbols)
 
     # 400 — semantically invalid but well-typed input.
-    invalid_timeframes = [t for t in timeframes if t not in TIMEFRAMES]
+    invalid_timeframes = [t for t in timeframes if t != "1m"]
     if invalid_timeframes:
-        return jsonify({"ok": False, "error": f"Invalid timeframe(s): {invalid_timeframes}. Must be from {TIMEFRAMES}."}), 400
+        return jsonify({"ok": False, "error": "Validation is restricted to the configured 1m chart timeframe."}), 400
+    timeframes = ["1m"]
     # P0 fix — Unknown Asset: `assets` at this point has ALREADY been
     # filtered against the live Quotex snapshot fetched above (either via
     # filter_requested_against_live() or as the live snapshot itself) — it
@@ -2420,6 +2704,8 @@ def api_validation_stop():
 
 @app.route("/api/validation/status", methods=["GET"])
 def api_validation_status():
+    # Persist a completed run even if the user leaves the Validation page.
+    _maybe_persist_validation_history()
     return jsonify(_validation_engine.status())
 
 
@@ -2602,8 +2888,8 @@ def api_learning_assets():
 @app.route("/api/learning/timeframes", methods=["GET"])
 def api_learning_timeframes():
     """Step 4 — Timeframe Learning: identical shape to /api/learning/assets,
-    grouped by timeframe instead (1m/5m/15m/any other timeframe actually
-    present in Validation History — no fixed timeframe list is assumed)."""
+    grouped by timeframe instead (only timeframes actually present in Validation
+    History are reported; this release configures new validation runs to 1m)."""
     min_samples = request.args.get("min_samples", _asset_timeframe_learning.DEFAULT_MIN_SAMPLES, type=int)
     history = _validation_history_store.get_history()
     return jsonify(_asset_timeframe_learning.compute_timeframe_rankings(history, min_samples=min_samples))

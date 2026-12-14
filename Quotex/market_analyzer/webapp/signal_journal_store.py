@@ -30,15 +30,133 @@ def _asset_key(value: Any) -> str:
     return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
 
 class SignalJournalStore:
-    def __init__(self, path: str, broker_orders_path: str | None = None):
+    def __init__(self, path: str, broker_orders_path: str | None = None,
+                 master_performance_path: str | None = None):
         self.path = Path(path)
         self.broker_orders_path = Path(broker_orders_path) if broker_orders_path else self.path.with_name("broker_order_journal.json")
+        if master_performance_path:
+            self._master_performance_path = Path(master_performance_path)
+        elif self.path.parent.name == "webapp":
+            self._master_performance_path = self.path.parent.parent / "master_strategy_performance.json"
+        else:
+            self._master_performance_path = self.path.parent / "master_strategy_performance.json"
         self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self._write([])
         if not self.broker_orders_path.exists():
             self._write_broker_orders([])
+        # Rebuild the derived performance file from the durable journals at
+        # startup. This makes the collector self-healing after a restart.
+        self._refresh_master_performance()
+
+
+    @property
+    def master_performance_path(self) -> Path:
+        # signal_journal.json lives in webapp/; the engine evidence file lives
+        # one directory above it in market_analyzer/.
+        return self._master_performance_path
+
+    def _refresh_master_performance(self) -> Dict[str, Any]:
+        """Atomically rebuild observed broker correlations without fabricating OOS.
+
+        Only uniquely signal-linked Quotex order_opened + order_closed pairs
+        with a recognized settlement status are included. These are still
+        correlations, not proof that the user followed the recommendation.
+        The separate `results` object is preserved for genuine walk-forward
+        reports consumed by the adaptive bonus code.
+        """
+        with self._lock:
+            existing: Dict[str, Any] = {}
+            try:
+                loaded = json.loads(self.master_performance_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError, TypeError):
+                pass
+
+            signals = {row.get("signal_id"): row for row in self._read()
+                       if row.get("signal_id")}
+            orders = self._read_broker_orders()
+            strategies: Dict[str, Dict[str, Any]] = {}
+            pairs: Dict[str, Dict[str, Any]] = {}
+            included_order_ids = set()
+            for order in orders:
+                order_id = str(order.get("broker_order_id") or "")
+                signal_id = order.get("signal_id")
+                signal = signals.get(signal_id)
+                status = str(order.get("result_status") or "").upper()
+                if (not order_id or order_id in included_order_ids or not signal
+                        or not order.get("result_verified")
+                        or status not in ("WIN", "LOSS", "DRAW")
+                        or order.get("signal_match_status") != "MATCHED_EXACT_WINDOW_ASSET_DIRECTION_EXPIRY"):
+                    continue
+                strategy = str(signal.get("strategy") or "").strip()
+                if not strategy:
+                    continue
+                included_order_ids.add(order_id)
+                asset = str(signal.get("asset") or order.get("asset") or "UNKNOWN")
+                for bucket, key in ((strategies, strategy), (pairs, f"{strategy}::{asset}")):
+                    row = bucket.setdefault(key, {
+                        "strategy": strategy, "strategy_label": signal.get("strategy_label") or strategy,
+                        "asset": asset if bucket is pairs else None,
+                        "timeframe": signal.get("timeframe") or "1m",
+                        "samples": 0, "wins": 0, "losses": 0, "draws": 0,
+                        "net_profit": 0.0, "profit_observations": 0,
+                    })
+                    row["samples"] += 1
+                    outcome_key = {"WIN": "wins", "LOSS": "losses", "DRAW": "draws"}[status]
+                    row[outcome_key] += 1
+                    profit = order.get("profit")
+                    try:
+                        if profit is not None:
+                            row["net_profit"] += float(profit)
+                            row["profit_observations"] += 1
+                    except (TypeError, ValueError):
+                        pass
+
+            def finish(bucket: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+                out = {}
+                for key, row in bucket.items():
+                    decided = row["wins"] + row["losses"]
+                    row["observed_win_rate_pct"] = round(row["wins"] / decided * 100, 2) if decided else None
+                    row["net_profit"] = round(row["net_profit"], 4)
+                    row["attribution"] = "automatic_correlation_not_user_confirmed"
+                    row["source"] = "quotex_order_opened_and_order_closed_events"
+                    out[key] = row
+                return out
+
+            # Older backtest publisher versions wrote strategy rows directly
+            # at the document root. Preserve that valid evidence when upgrading
+            # the file to the structured collector schema.
+            if isinstance(existing.get("results"), dict):
+                oos_results = existing["results"]
+            elif "broker_observed" not in existing and "schema_version" not in existing:
+                oos_results = {k: v for k, v in existing.items() if isinstance(v, dict)}
+            else:
+                oos_results = {}
+
+            payload = {
+                "schema_version": 1,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "timeframe": "1m",
+                "broker_observed": {
+                    "strategies": finish(strategies),
+                    "strategy_pairs": finish(pairs),
+                    "verified_correlations": len(included_order_ids),
+                    "note": "Real Quotex settlements linked by exact time/asset/direction/expiry correlation. Not user-confirmed strategy attribution and not out-of-sample backtest evidence.",
+                },
+                # Preserve only genuine offline OOS evidence. Live outcomes
+                # must never be relabeled as OOS or activate the bonus.
+                "results": oos_results,
+                "oos_evidence_note": "Only a validated chronological walk-forward report from a confirmed OTC 1m dataset belongs in results. Broker observations are tracked separately and do not grant adaptive bonus.",
+            }
+            path = self.master_performance_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+            return payload
 
     def _read(self) -> List[Dict[str, Any]]:
         try:
@@ -220,6 +338,9 @@ class SignalJournalStore:
                         signal["signal_attribution_confirmed"] = False
                         signal["journal_status"] = "SETTLED" if row["result_verified"] else "SETTLEMENT_STATUS_UNKNOWN"
                 self._write(signals)
+            # Idempotent full rebuild means duplicate close notifications do
+            # not inflate totals and old history survives process restarts.
+            self._refresh_master_performance()
             return dict(row)
 
     def list_broker_orders(self, limit: int = 200) -> Dict[str, Any]:
