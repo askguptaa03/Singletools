@@ -26,7 +26,7 @@
       </div>
 
       <div class="topbar-right">
-        <span class="live-pill"><span class="live-dot"></span>LIVE</span>
+        <span class="live-pill" title="Live market-data feed status, not account mode"><span class="live-dot"></span>MARKET DATA</span>
         <button class="icon-btn" id="notif-btn" type="button" aria-label="Notifications">
           🔔<span class="notif-dot" id="notif-dot" hidden></span>
         </button>
@@ -51,18 +51,22 @@
         <span class="badge badge-readonly">READ-ONLY</span>
       </div>
       <nav class="drawer-nav">
+        <div class="drawer-nav-group-label">WORKSPACE</div>
         <button class="drawer-link" data-nav="home"><span>⌂</span>Dashboard Home</button>
         <button class="drawer-link" data-nav="scanner"><span>📡</span>Auto Scanner</button>
-        <button class="drawer-link" data-nav="smart-scanner"><span>📶</span>Smart Scanner</button>
-        <button class="drawer-link" data-nav="validation"><span>🧪</span>Validation</button>
+        <button class="drawer-link" data-nav="smart-scanner"><span>📶</span>Strategy Scanner</button>
+        <div class="drawer-nav-group-label">RESEARCH</div>
+        <button class="drawer-link" data-nav="validation"><span>🧪</span>Indicator Validation</button>
         <button class="drawer-link" data-nav="learning"><span>🧠</span>Learning</button>
         <button class="drawer-link" data-nav="ai-health"><span>🩺</span>AI Health</button>
         <button class="drawer-link" data-nav="analyzer"><span>🎯</span>Manual Analyzer</button>
         <button class="drawer-link" data-nav="signals"><span>⚡</span>Signals &amp; Markets</button>
         <button class="drawer-link" data-nav="history"><span>🕐</span>History</button>
-        <button class="drawer-link" data-nav="settings"><span>⚙️</span>Settings</button>
-        <button class="drawer-link" data-nav="backtest"><span>📊</span>Backtest</button>
+        <button class="drawer-link" data-nav="strategy-center"><span>★</span>Strategy Center</button>
+        <div class="drawer-nav-group-label">TOOLS &amp; ACCOUNT</div>
+        <button class="drawer-link" data-nav="backtest"><span>📊</span>Factor &amp; Strategy Backtest</button>
         <button class="drawer-link" data-nav="indicators"><span>🧩</span>Indicators</button>
+        <button class="drawer-link" data-nav="settings"><span>⚙️</span>Settings</button>
         <button class="drawer-link" data-nav="session"><span>🔑</span>Quotex Session</button>
       </nav>
       <p class="drawer-disclaimer">⚠ Analysis only — no order-execution code path exists anywhere in this project. Nothing here ever places a trade.</p>
@@ -84,7 +88,7 @@
           <div class="home-hero-copy">
             <span class="home-eyebrow">INTELLIGENT OTC MARKET TERMINAL</span>
             <h1>SignalPro <span>AI</span></h1>
-            <p>One workspace for live market scanning and focused manual analysis.</p>
+            <p>One workspace for 1-minute OTC scanning, strategy research, validation and focused manual analysis.</p>
           </div>
           <div class="home-engine-status"><span class="status-dot idle" id="home-engine-dot"></span><span id="home-engine-status">ENGINE READY</span></div>
         </div>
@@ -92,16 +96,16 @@
         <div class="home-mode-grid">
           <button class="home-mode-card scanner-mode" type="button" data-nav="smart-scanner">
             <span class="home-mode-icon">◉</span>
-            <span class="home-mode-kicker">AUTOMATED MARKET DISCOVERY</span>
-            <strong>Auto Scanner</strong>
-            <span class="home-mode-description">Continuously rank OTC assets, compare timeframes and surface qualified BUY / SELL setups.</span>
-            <span class="home-mode-cta">OPEN SCANNER <span aria-hidden="true">→</span></span>
+            <span class="home-mode-kicker">MULTI-ASSET MARKET DISCOVERY</span>
+            <strong>Smart Scanner</strong>
+            <span class="home-mode-description">Continuously rank OTC assets on the 1-minute chart and surface qualified BUY / SELL setups.</span>
+            <span class="home-mode-cta">OPEN SMART SCANNER <span aria-hidden="true">→</span></span>
           </button>
           <button class="home-mode-card analyzer-mode" type="button" data-nav="analyzer">
             <span class="home-mode-icon">⌁</span>
             <span class="home-mode-kicker">ON-DEMAND MARKET READING</span>
             <strong>Manual Analyzer</strong>
-            <span class="home-mode-description">Choose an asset and timeframe to inspect confluence, market structure and signal evidence.</span>
+            <span class="home-mode-description">Choose an OTC asset to inspect 1-minute confluence, market structure and signal evidence.</span>
             <span class="home-mode-cta">ANALYZE MARKET <span aria-hidden="true">→</span></span>
           </button>
         </div>
@@ -113,6 +117,13 @@
           <div class="home-status-card"><span>Last scan</span><strong id="home-last-scan">—</strong></div>
         </div>
         <p class="home-disclaimer">Analysis and alerts only · No automatic trade execution · Scores describe setup quality, not guaranteed win probability.</p>
+        <div class="home-research-links">
+          <button class="quick-link-btn" type="button" data-nav="backtest">📊<span>Backtesting Lab</span></button>
+          <button class="quick-link-btn" type="button" data-nav="validation">🧪<span>Validation</span></button>
+          <button class="quick-link-btn" type="button" data-nav="learning">🧠<span>Learning</span></button>
+          <button class="quick-link-btn" type="button" data-nav="ai-health">🩺<span>AI Health</span></button>
+        </div>
+        <button class="home-strategy-link" type="button" data-nav="strategy-center">★ Open Strategy Center <span>Performance · Paper journal · Risk controls →</span></button>
       </section>
 
       <!-- ══════════════════ OVERVIEW STAT CARD ══════════════════ -->
@@ -142,7 +153,21 @@
       </div>
 
       <!-- ══════════════════ AUTO SCANNER VIEW ══════════════════ -->
-      <section class="view" id="view-scanner">
+      <section class="view legacy-workspace" id="view-scanner">
+        <div class="workspace-heading scanner-heading">
+          <div><span class="workspace-kicker">LIVE MARKET DISCOVERY</span><h2>Auto Scanner</h2><p>Scan the available OTC universe, review ranked setups and inspect why a market passed or failed.</p></div>
+          <span class="workspace-mode-pill"><i></i> Manual start · Read-only</span>
+        </div>
+        <section class="strategy-control-card glass-card" aria-label="Auto scanner strategy mode">
+          <div class="strategy-control-head"><div><span class="workspace-kicker">SHARED STRATEGY ENGINE</span><h3>Choose scan intelligence</h3><p>Same strategy engine is used by Auto Scanner, Smart Scanner and Manual Analyzer.</p></div><span class="featured-star">★ EXHAUSTION FEATURED</span></div>
+          <div class="strategy-control-grid">
+            <label class="strategy-field">Scanner mode<select class="field-select" data-master-mode><option value="adaptive">Auto Adaptive · system selects</option><option value="selected-strategy">My Strategy · lock selection</option></select></label>
+            <label class="strategy-field">My strategy<select class="field-select" data-master-strategy></select></label>
+            <label class="strategy-field">Signal quality<select class="field-select" data-master-quality><option value="strict">Strict</option><option value="balanced">Balanced</option><option value="opportunity">Opportunity</option></select></label>
+            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">1M <small>Only</small></div></div>
+          </div>
+          <p class="strategy-control-note">Auto Adaptive evaluates every eligible playbook per pair. My Strategy locks the selected playbook; if its setup is absent, result stays WAIT.</p>
+        </section>
 
         <!-- Phase 7.4: explicit opt-in control — the scanner NEVER starts on
              its own (page load, tab navigation, or reload). It only starts
@@ -200,8 +225,8 @@
                 </svg>
                 <div class="gauge-center">
                   <span class="gauge-value" data-f="gauge-value">0</span>
-                  <span class="gauge-suffix">%</span>
-                  <span class="gauge-caption">STRENGTH</span>
+                  <span class="gauge-suffix" data-f="gauge-suffix">%</span>
+                  <span class="gauge-caption" data-f="gauge-caption">STRENGTH</span>
                 </div>
               </div>
 
@@ -233,6 +258,10 @@
                 <div class="hero-fact">
                   <span class="hero-fact-k">Payout</span>
                   <span class="hero-fact-v" data-f="payout">—</span>
+                </div>
+                <div class="hero-fact">
+                  <span class="hero-fact-k">Market Data</span>
+                  <span class="hero-fact-v" data-f="data-freshness">—</span>
                 </div>
               </div>
             </div>
@@ -266,7 +295,11 @@
       </section>
 
       <!-- ══════════════════ MANUAL ANALYZER VIEW ══════════════════ -->
-      <section class="view" id="view-analyzer" hidden>
+      <section class="view legacy-workspace" id="view-analyzer" hidden>
+        <div class="workspace-heading analyzer-heading">
+          <div><span class="workspace-kicker">ON-DEMAND MARKET ANALYSIS</span><h2>Manual Analyzer</h2><p>Choose a live pair, timeframe and expiry. Review the signal, evidence quality and every contributing filter before acting.</p></div>
+          <span class="workspace-mode-pill"><i></i> Analysis only</span>
+        </div>
 
         <!-- ── Loading skeleton (shown immediately on Analyze click) ── -->
         <div id="man-loading-slot" class="glass-card man-loading-card" hidden>
@@ -284,7 +317,7 @@
         <section class="glass-card result placeholder" id="man-placeholder">
           <span class="placeholder-icon">🎯</span>
           <p>Select a pair, timeframe and expiry, then press Analyze.</p>
-          <p class="placeholder-sub">Every analysis re-runs the full live pipeline: candle fetch → indicators → backtest → weighted confluence vote.</p>
+          <p class="placeholder-sub">Every analysis runs the shared 1M pipeline: closed-candle fetch → indicators → factor evidence → Master Strategy decision and legacy confluence diagnostics.</p>
         </section>
 
         <!-- ── Configuration form (below result on mobile) ── -->
@@ -308,28 +341,24 @@
           <div id="man-asset-grid" class="asset-grid" role="listbox" aria-label="Asset selector"></div>
 
           <label class="field-label" for="man-timeframe">Timeframe</label>
-          <select id="man-timeframe" class="field-select">
-            {% for tf in timeframes %}
-            <option value="{{ tf }}" {{ 'selected' if tf == default_timeframe else '' }}>{{ tf }}</option>
-            {% endfor %}
-          </select>
+          <select id="man-timeframe" class="field-select"><option value="1m" selected>1 Minute (1M)</option></select>
 
-          <div class="glass-card" style="margin:12px 0;padding:12px;">
-            <div class="panel-title" style="margin-bottom:10px;">Master Engine</div>
+          <div class="glass-card master-config-card" style="margin:12px 0;padding:12px;">
+            <div class="panel-title" style="margin-bottom:10px;">Shared Strategy Engine</div>
             <label class="field-label" for="man-master-mode">Mode</label>
-            <select id="man-master-mode" class="field-select">
-              <option value="adaptive">Adaptive</option>
-              <option value="selected-strategy">Selected Strategy</option>
-              <option value="13-factor">13-Factor</option>
+            <select id="man-master-mode" class="field-select" data-master-mode>
+              <option value="adaptive">Auto Adaptive · system selects</option>
+              <option value="selected-strategy">My Strategy · lock selection</option>
+              <option value="13-factor">Legacy 13-Factor</option>
             </select>
             <label class="field-label" for="man-master-quality">Quality</label>
-            <select id="man-master-quality" class="field-select">
+            <select id="man-master-quality" class="field-select" data-master-quality>
               <option value="strict">Strict</option>
               <option value="balanced" selected>Balanced</option>
               <option value="opportunity">Opportunity</option>
             </select>
             <label class="field-label" for="man-master-strategy">Strategy</label>
-            <select id="man-master-strategy" class="field-select"></select>
+            <select id="man-master-strategy" class="field-select" data-master-strategy></select>
           </div>
 
           <label class="field-label" for="man-expiry">Expiry</label>
@@ -417,6 +446,7 @@
           <button class="quick-link-btn" type="button" data-nav="session">🔑<span>Quotex Session</span></button>
           <button class="quick-link-btn" type="button" data-nav="smart-scanner">📶<span>Smart Scanner</span></button>
           <button class="quick-link-btn" type="button" data-nav="validation">🧪<span>Validation</span></button>
+          <button class="quick-link-btn" type="button" data-nav="strategy-center">★<span>Strategy Center</span></button>
         </div>
 
         <div class="settings-cards">
@@ -473,23 +503,38 @@
       <!-- ══════════════════ BACKTEST PAGE ══════════════════ -->
       <section class="view tab-page" id="page-backtest" hidden>
         <div class="section-head">
-          <h3 class="section-title">Backtest</h3>
+          <h3 class="section-title">Backtesting Lab</h3>
         </div>
         <p class="page-intro">
-          Runs <code>backtest_factor_accuracy()</code> / <code>compute_dynamic_weights()</code>
-          against real historical candles for each selected asset — analysis
-          only, no trades. Multi-timeframe confirmation and Payout can never
-          be backtested (Quotex has no historical payout API); see the
-          results panel for what's included.
+          Two independent research tools are available: Factor Backtest evaluates indicator/factor accuracy and suggested weights; Master Strategy Backtest evaluates the shared playbooks with a chronological walk-forward split. Both are historical candle simulations only, not broker-verified outcomes or trade execution.
         </p>
 
+        <div class="section-head" style="margin-top:16px;"><h3 class="section-title">Master Strategy Walk-Forward Backtest</h3></div>
+        <p class="page-intro small">Tests the same playbooks used by Auto Adaptive and My Strategy. Signals are computed only from candles available before entry; entry uses the next candle open and expiry uses the selected candle horizon close. Assumed payout is a simulation input, not historical Quotex payout data.</p>
         <div class="glass-card backtest-config-card">
-          <label class="field-label" for="bt-timeframe">Timeframe</label>
-          <select id="bt-timeframe" class="field-select">
-            {% for tf in timeframes %}
-            <option value="{{ tf }}" {{ 'selected' if tf == default_timeframe else '' }}>{{ tf }}</option>
-            {% endfor %}
-          </select>
+          <div class="field-label">Chart Timeframe</div><div class="field-select" aria-readonly="true">1M — fixed</div>
+          <label class="field-label" for="msbt-candles">Candle Count</label>
+          <select id="msbt-candles" class="field-select"><option value="500">500</option><option value="1000" selected>1000</option><option value="1500">1500</option><option value="2000">2000</option><option value="3000">3000</option><option value="5000">5000</option></select>
+          <label class="field-label" for="msbt-horizon">Expiry Horizon (1M candles)</label>
+          <select id="msbt-horizon" class="field-select"><option value="1" selected>1 candle</option><option value="2">2 candles</option><option value="3">3 candles</option><option value="5">5 candles</option></select>
+          <label class="field-label" for="msbt-payout">Assumed Payout (%) — simulation only</label>
+          <input id="msbt-payout" class="field-input" type="number" min="1" max="100" value="80">
+          <label class="field-label">Assets</label><div class="bt-asset-mode-row"><button class="chip-toggle active" id="msbt-mode-all" type="button">All OTC</button><button class="chip-toggle" id="msbt-mode-custom" type="button">Choose…</button></div>
+          <div id="msbt-asset-grid" class="asset-grid" hidden></div>
+          <div class="bt-controls-row"><button class="generate-btn" id="msbt-run-btn" type="button">▶ Run Strategy Backtest</button><button class="secondary-btn" id="msbt-pause-btn" type="button" hidden>⏸ Pause</button><button class="secondary-btn" id="msbt-resume-btn" type="button" hidden>▶ Resume</button><button class="secondary-btn danger" id="msbt-stop-btn" type="button" hidden>⏹ Stop</button></div>
+          <p id="msbt-error" class="error-box" hidden></p>
+          <div class="bt-progress-head"><span id="msbt-state">STOPPED</span><span id="msbt-progress-pct">0%</span></div><div class="bt-progress-bar-track"><div class="bt-progress-bar-fill" id="msbt-progress-fill"></div></div>
+          <div class="small-metrics-grid"><div class="metric-card"><span class="k">Current Asset</span><span class="v" id="msbt-current">—</span></div><div class="metric-card"><span class="k">Processed</span><span class="v" id="msbt-processed">0 / 0</span></div><div class="metric-card"><span class="k">Results</span><span class="v" id="msbt-result-count">0</span></div></div>
+          <p class="page-intro small" id="msbt-warning">No strategy backtest has run yet. Results are not broker-verified and do not automatically qualify a strategy for Adaptive Bonus.</p>
+          <div class="table-wrap"><table class="ss-results-table"><thead><tr><th>Strategy</th><th>Signals</th><th>Wins</th><th>Losses</th><th>Ties</th><th>OOS Accuracy</th><th>Net Units</th><th>Assets</th></tr></thead><tbody id="msbt-results"><tr><td colspan="8">No results yet.</td></tr></tbody></table></div>
+        </div>
+
+        <div class="section-head" style="margin-top:16px;"><h3 class="section-title">Factor / Indicator Backtest</h3></div>
+        <p class="page-intro small">This separate tool measures indicator-factor accuracy and suggested confluence weights. It does not test Master Strategy playbooks and does not represent broker profitability.</p>
+        <div class="glass-card backtest-config-card">
+          <div class="field-label">Chart Timeframe</div>
+          <div class="field-select" aria-readonly="true">1M — fixed project timeframe</div>
+          <input id="bt-timeframe" type="hidden" value="1m">
 
           <label class="field-label" for="bt-candles">Candle Count</label>
           <select id="bt-candles" class="field-select">
@@ -599,9 +644,13 @@
            ScannerEngine at all (see HANDOFF.md's "single most important
            gotcha"). No new scanner engine or route was created for this
            page at any point. -->
-      <section class="view tab-page" id="page-smart-scanner" hidden>
+      <section class="view tab-page legacy-workspace" id="page-smart-scanner" hidden>
+        <div class="workspace-heading smart-heading">
+          <div><span class="workspace-kicker">MULTI-ASSET SCAN CONTROL</span><h2>Smart Scanner</h2><p>Configure the scan universe, start or pause the shared scanner, then inspect ranked setups and full diagnostics.</p></div>
+          <span class="workspace-mode-pill"><i></i> Start / Stop controlled</span>
+        </div>
         <div class="section-head">
-          <h3 class="section-title">Smart Scanner</h3>
+          <h3 class="section-title">Strategy Scanner</h3>
         </div>
         <p class="page-intro">
           Drives the backend <code>ScannerEngine</code> directly via
@@ -617,6 +666,16 @@
         <!-- ══ Phase 8.3 — Scanner Settings (backed by SettingsStore's
              existing "scanner" section; same fields Phase 8.1 taught
              ScannerEngine to read at start() time) ══ -->
+        <section class="strategy-control-card glass-card" aria-label="Smart scanner strategy mode">
+          <div class="strategy-control-head"><div><span class="workspace-kicker">SAME ENGINE · SERVER SCANNER</span><h3>Strategy selection</h3><p>Choose Auto Adaptive or lock one strategy for every available OTC pair.</p></div><span class="featured-star">★ FEATURED</span></div>
+          <div class="strategy-control-grid">
+            <label class="strategy-field">Scanner mode<select class="field-select" data-master-mode><option value="adaptive">Auto Adaptive</option><option value="selected-strategy">My Strategy</option></select></label>
+            <label class="strategy-field">Strategy lock<select class="field-select" data-master-strategy></select></label>
+            <label class="strategy-field">Quality<select class="field-select" data-master-quality><option value="strict">Strict</option><option value="balanced">Balanced</option><option value="opportunity">Opportunity</option></select></label>
+            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">1M <small>Only</small></div></div>
+          </div>
+          <p class="strategy-control-note">Changing this setting updates the shared configuration for all scanners and Manual Analyzer. Changes apply to the next analysis cycle.</p>
+        </section>
         <div class="section-head" style="margin-top:4px;">
           <h3 class="section-title">Scanner Settings</h3>
         </div>
@@ -644,10 +703,9 @@
             <button class="chip-toggle" id="ss-set-tf-mode-custom" type="button">Choose…</button>
           </div>
           <div id="ss-set-tf-grid" class="bt-asset-mode-row" hidden>
-            {% for tf in timeframes %}
-            <button class="chip-toggle" type="button" data-tf="{{ tf }}">{{ tf }}</button>
-            {% endfor %}
+            <button class="chip-toggle active" type="button" data-tf="1m">1M</button>
           </div>
+          <p class="strategy-control-note">This workspace is configured for 1-minute charts. Expiry duration remains a separate setting.</p>
 
           <label class="field-label" for="ss-set-min-filter-score" style="margin-top:14px;">
             Minimum Filter Score — <span id="ss-set-min-filter-score-val">0</span>
@@ -788,33 +846,16 @@
         </div>
       </section>
 
-      <!-- ══════════════════ PHASE 8.4.3 — VALIDATION PAGE (STEP 1: structure only) ══════════════════ -->
-      <!-- Talks to the existing /api/validation/* routes (ValidationEngine,
-           Phase 8.4.3 backend) — no new engine, no new route. This page
-           mirrors the Backtest/Smart Scanner page structure exactly.
-           Step 1 scope: layout + empty placeholders only — no fetch/poll/
-           render logic wired up yet (added in a later step). -->
+      <!-- Indicator Validation: wired to the persistent ValidationEngine and history APIs. -->
       <section class="view tab-page" id="page-validation" hidden>
         <div class="section-head">
           <h3 class="section-title">Indicator Validation</h3>
         </div>
         <p class="page-intro">
-          Validates the 3 new, not-yet-Confluence-connected indicators
-          (Wick Rejection, Liquidity Sweep, False Breakout) against
-          historical candle data via the backend <code>ValidationEngine</code>
-          (<code>/api/validation/*</code>) — the same engine Phase 8.4.3's
-          backend built and tested. Analysis only: this never connects
-          any indicator to Confluence, never computes a dynamic weight,
-          and never places a trade. It never starts on its own — only
-          the Run Validation button below starts it.
+          Tests the supported indicator set against historical closed 1-minute OTC candles. Validation measures indicator outcomes; it does not automatically change weights, prove strategy profitability, or place trades.
         </p>
 
-        <!-- Validation Settings card (Step 2: layout only — no click handlers,
-             no state tracking, no API calls wired up yet; that logic is
-             added in a later step, same as how Step 1 left the buttons
-             below inert). Reuses the exact same chip-toggle/asset-grid/
-             field-select components already established by the Backtest
-             and Smart Scanner Settings cards — no new CSS class invented. -->
+        <!-- Validation settings: live OTC assets, fixed 1M chart and selected indicators. -->
         <div class="section-head" style="margin-top:4px;">
           <h3 class="section-title">Validation Settings</h3>
         </div>
@@ -835,12 +876,8 @@
           </div>
           <div id="v-set-asset-grid" class="asset-grid" hidden></div>
 
-          <label class="field-label" style="margin-top:14px;">Timeframes</label>
-          <div id="v-set-tf-grid" class="bt-asset-mode-row">
-            {% for tf in timeframes %}
-            <button class="chip-toggle{{ ' active' if tf == '5m' else '' }}" type="button" data-tf="{{ tf }}">{{ tf }}</button>
-            {% endfor %}
-          </div>
+          <label class="field-label" style="margin-top:14px;">Chart Timeframe</label>
+          <div id="v-set-tf-grid" class="bt-asset-mode-row"><button class="chip-toggle active" type="button" data-tf="1m" aria-pressed="true">1M — fixed</button></div>
 
           <label class="field-label" style="margin-top:14px;">Indicators</label>
           <!-- B1 fix: populated dynamically by vBuildIndicatorGrid() in app.js from
@@ -874,11 +911,7 @@
           </div>
         </div>
 
-        <!-- Controls card (Step 3: status badge + buttons rendered, no API
-             wiring/polling/execution logic yet — buttons remain disabled,
-             same inert approach as Step 1/2). Buttons reuse the exact
-             .generate-btn/.secondary-btn/.ss-controls-row classes already
-             established by the Backtest and Smart Scanner pages. -->
+        <!-- Controls are connected to ValidationEngine start/pause/resume/stop routes. -->
         <div class="section-head" style="margin-top:20px;">
           <h3 class="section-title">Validation Controls</h3>
         </div>
@@ -919,11 +952,7 @@
           </div>
         </div>
 
-        <!-- Summary cards (Step 5: structure + placeholder values only — no
-             JS, no API calls, no live updates yet). One .glass-card per
-             indicator, each using the exact same .small-metrics-grid/
-             .metric-card components already established elsewhere on this
-             page and on the Backtest/Smart Scanner pages — no new CSS. -->
+        <!-- Indicator summary cards are built from the server registry and populated from results. -->
         <div class="section-head" style="margin-top:20px;">
           <h3 class="section-title">Indicator Summary</h3>
         </div>
@@ -936,11 +965,7 @@
                to change. -->
         </div>
 
-        <!-- Results table (Step 6: structure + placeholder rows only — no
-             JS, no API calls, no live rendering/sorting/filtering/
-             pagination yet). Reuses the exact .ss-results-table class
-             already established by the Smart Scanner page (Phase 8.2/8.3)
-             — same header/cell styling, no new CSS rule added. -->
+        <!-- Results table: populated from the ValidationEngine results endpoint. -->
         <div class="section-head" style="margin-top:20px;">
           <h3 class="section-title">Validation Results</h3>
         </div>
@@ -952,8 +977,6 @@
                 <th>TF</th>
                 <th>Indicator</th>
                 <th>Accuracy</th>
-                <th>BUY Accuracy</th>
-                <th>SELL Accuracy</th>
                 <th>Reliability</th>
                 <th>Total Samples</th>
                 <th>BUY Samples</th>
@@ -961,68 +984,16 @@
                 <th>Validation Status</th>
               </tr>
             </thead>
-            <tbody id="v-results-tbody">
-              <tr>
-                <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
-                <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not run</td>
-              </tr>
-              <tr>
-                <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
-                <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not run</td>
-              </tr>
-            </tbody>
+            <tbody id="v-results-tbody"><tr><td colspan="9">No validation results yet. Run a validation to populate this table.</td></tr></tbody>
           </table>
         </div>
 
-        <!-- History section (Step 7: structure + 3 static placeholder
-             entries only — read-only, no JS, no API calls, no persistence,
-             no filtering/searching). Reuses the exact .history-list/
-             .history-row/.history-left/.history-right/.history-asset/
-             .history-meta/.history-conf/.history-time classes already
-             established by the Signal History page (page-history) — no
-             new CSS rule added. -->
+        <!-- Persistent Validation History is loaded from ValidationHistoryStore. -->
         <div class="section-head" style="margin-top:20px;">
           <h3 class="section-title">Validation History</h3>
         </div>
         <div id="v-history-slot" class="glass-card validation-history-card">
-          <div class="history-list" id="v-history-list">
-            <div class="history-row">
-              <div class="history-left">
-                <span class="history-asset">Sample Asset — Wick Rejection</span>
-                <span class="history-meta">Timeframe: 5m</span>
-              </div>
-              <div class="history-right">
-                <span class="history-conf">Status: Not run</span>
-                <span class="history-conf">Accuracy: —</span>
-                <span class="history-conf">Reliability: —</span>
-                <span class="history-time">—</span>
-              </div>
-            </div>
-            <div class="history-row">
-              <div class="history-left">
-                <span class="history-asset">Sample Asset — Liquidity Sweep</span>
-                <span class="history-meta">Timeframe: 15m</span>
-              </div>
-              <div class="history-right">
-                <span class="history-conf">Status: Not run</span>
-                <span class="history-conf">Accuracy: —</span>
-                <span class="history-conf">Reliability: —</span>
-                <span class="history-time">—</span>
-              </div>
-            </div>
-            <div class="history-row">
-              <div class="history-left">
-                <span class="history-asset">Sample Asset — False Breakout</span>
-                <span class="history-meta">Timeframe: 1h</span>
-              </div>
-              <div class="history-right">
-                <span class="history-conf">Status: Not run</span>
-                <span class="history-conf">Accuracy: —</span>
-                <span class="history-conf">Reliability: —</span>
-                <span class="history-time">—</span>
-              </div>
-            </div>
-          </div>
+          <div class="history-list" id="v-history-list"><div class="tab-empty">No saved validation runs yet.</div></div>
         </div>
       </section>
 
@@ -1255,6 +1226,17 @@
         </div>
       </section>
 
+      <section class="view tab-page strategy-center-page" id="page-strategy-center" hidden>
+        <div class="workspace-heading"><div><span class="workspace-kicker">STRATEGY INTELLIGENCE</span><h2>Strategy Center</h2><p>Review playbooks, observed outcomes and user-marked paper results without mixing evidence types.</p></div><span class="workspace-mode-pill"><i></i> 1M workspace</span></div>
+        <div class="glass-card strategy-evidence-banner"><b>Evidence integrity</b><p>Evidence scores are not win probabilities. Broker settlements are shown as observed correlations only; paper results are manually marked. Only independent out-of-sample testing can support a strategy win-rate claim.</p></div>
+        <div class="section-head"><h3 class="section-title">Observed broker correlations</h3><button class="secondary-btn" id="strategy-center-refresh" type="button">↻ Refresh</button></div>
+        <div id="strategy-broker-performance" class="strategy-performance-grid"><div class="tab-empty">Loading verified outcomes…</div></div>
+        <div class="section-head"><h3 class="section-title">Paper Trading Journal</h3></div>
+        <div class="glass-card"><p class="page-intro small">Mark the outcome of a recommendation after observing the chart. These labels are user-entered paper results, not broker-verified trades.</p><div id="strategy-paper-summary" class="strategy-performance-grid"></div><div id="strategy-paper-signals" class="paper-signal-list"><div class="tab-empty">Loading recent recommendations…</div></div></div>
+        <div class="section-head"><h3 class="section-title">Risk protection</h3></div>
+        <div class="glass-card risk-protection-card"><div><b>Verified loss-streak pause</b><p class="page-intro small">Strategy Scanner pauses when the latest consecutive verified Quotex losses reach the configured threshold. Only broker order-closed events count; unverified signals do not trigger this guard.</p><div class="risk-settings-row"><label><input id="risk-pause-enabled" type="checkbox" checked> Enable pause protection</label><label>Loss streak limit <input id="risk-loss-limit" type="number" min="1" max="20" value="3"></label><button class="secondary-btn" id="risk-settings-save" type="button">Save risk settings</button></div></div><div id="strategy-risk-status" class="risk-status">Checking risk guard…</div></div>
+      </section>
+
     </main>
 
     <!-- Phase 10.3 Part-2: Explain Signal popup — hand-rolled, reusing existing
@@ -1281,7 +1263,7 @@
         <span class="nav-icon">⌂</span><span class="nav-label">Home</span>
       </button>
       <button class="nav-item" type="button" data-nav="smart-scanner">
-        <span class="nav-icon">📡</span><span class="nav-label">Scanner</span>
+        <span class="nav-icon">📡</span><span class="nav-label">Smart Scan</span>
       </button>
       <button class="nav-item" type="button" data-nav="analyzer">
         <span class="nav-icon">🎯</span><span class="nav-label">Analyze</span>
