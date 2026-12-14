@@ -57,3 +57,11 @@ __pycache__/
 # Runtime signal recommendation journal
 /market_analyzer/webapp/signal_journal.json
 /market_analyzer/webapp/broker_order_journal.json
+/market_analyzer/webapp/settings.json
+/market_analyzer/webapp/settings.json.backups
+/market_analyzer/webapp/paper_trades.json
+
+# Runtime analytics histories (user/session data)
+/market_analyzer/webapp/validation_history.json
+/market_analyzer/webapp/learning_history.json
+/market_analyzer/webapp/ai_health_history.json
