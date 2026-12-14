@@ -673,11 +673,19 @@ def calculate_filter_score(indicators: Dict[str, Any],
     passed: List[str] = []
     failed: List[str] = []
 
+    def _finite_number(value):
+        try:
+            number = float(value)
+            return number if pd.notna(number) and abs(number) != float("inf") else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
     # 1. EMA Trend — graded by trend presence + strength (reuses direction +
     # adx, both already computed; no new indicator).
-    direction = indicators.get("direction")
-    adx_val = indicators.get("adx")
-    ema_ok = direction in ("BULLISH", "BEARISH")   # original binary bar, unchanged
+    direction_raw = indicators.get("direction")
+    direction = str(direction_raw).strip().upper() if direction_raw is not None else None
+    adx_val = _finite_number(indicators.get("adx"))
+    ema_ok = direction in ("BULLISH", "BEARISH")
     if not ema_ok:
         ema_points = 0.0
     elif adx_val is not None and adx_val >= cfg_local["adx_trending"]:
@@ -710,8 +718,9 @@ def calculate_filter_score(indicators: Dict[str, Any],
     # classification (already computed by indicators.volatility(), reused
     # as-is) plus the existing VOLATILITY_EXTREME_ATR_PCT cutoff for
     # "extreme". Mandatory bar unchanged: atr_pct <= atr_extreme_pct.
-    atr_pct = indicators.get("atr_pct")
-    vol_level = indicators.get("level")
+    atr_pct = _finite_number(indicators.get("atr_pct"))
+    vol_raw = indicators.get("level")
+    vol_level = str(vol_raw).strip().upper() if vol_raw is not None else None
     atr_ok = atr_pct is not None and atr_pct <= cfg_local["atr_extreme_pct"]
     if atr_pct is None:
         atr_points = 0.0
@@ -729,15 +738,17 @@ def calculate_filter_score(indicators: Dict[str, Any],
     # safe_entry fields. Mandatory bar unchanged: safe_entry is True.
     sr_detail = indicators.get("support_resistance_detail") or {}
     safe_entry = sr_detail.get("safe_entry")
-    sr_ok = safe_entry is True
+    # bool(np.bool_(True)) is valid, but `is True` is false. Avoid treating
+    # provider boolean scalars as a failed SR gate.
+    sr_ok = bool(safe_entry) if safe_entry is not None and not isinstance(safe_entry, str) else str(safe_entry).strip().lower() in ("true", "1", "yes")
     has_zone_data = sr_detail.get("nearest_support") is not None or sr_detail.get("nearest_resistance") is not None
     if not has_zone_data:
         sr_points = 8.0   # neutral — no zone data available at all
     elif not sr_ok:
         sr_points = 0.0   # unsafe — too close to a zone (Phase 6's own definition)
     else:
-        s_dist = sr_detail.get("support_distance_atr")
-        r_dist = sr_detail.get("resistance_distance_atr")
+        s_dist = _finite_number(sr_detail.get("support_distance_atr"))
+        r_dist = _finite_number(sr_detail.get("resistance_distance_atr"))
         near_any = (s_dist is not None and s_dist < _SR_NEAR_ZONE_ATR) or \
                    (r_dist is not None and r_dist < _SR_NEAR_ZONE_ATR)
         sr_points = 15.0 if near_any else 20.0   # near safe zone vs comfortably clear
@@ -749,7 +760,8 @@ def calculate_filter_score(indicators: Dict[str, Any],
     # mandatory gate (see _MANDATORY_FILTER_GATES) — MTF only contributes
     # points to the graded filter_score; it can no longer block
     # mandatory_pass. "passed"/"value" are still reported for transparency.
-    mtf_status = (signal_data.get("multi_tf_status") or {}).get("status")
+    mtf_raw = (signal_data.get("multi_tf_status") or {}).get("status")
+    mtf_status = str(mtf_raw).strip().upper() if mtf_raw is not None else None
     mtf_ok = mtf_status == "CONFIRMED"
     if mtf_status == "CONFIRMED":
         mtf_points = 15.0
@@ -762,8 +774,8 @@ def calculate_filter_score(indicators: Dict[str, Any],
     (passed if mtf_ok else failed).append("multi_timeframe")
 
     # 6. Payout — graded bands. Mandatory bar unchanged: payout >= min_payout.
-    payout = signal_data.get("payout_pct")
-    payout_ok = payout is not None and payout >= cfg_local["min_payout"]
+    payout = _finite_number(signal_data.get("payout_pct"))
+    payout_ok = payout is not None and payout >= float(cfg_local["min_payout"])
     if payout is None:
         payout_points = 0.0
     elif payout >= 90:
@@ -824,9 +836,21 @@ def calculate_filter_score(indicators: Dict[str, Any],
         if item["available"]:
             available_weight += float(item.get("max", 0) or 0)
     data_coverage = round((available_weight / total_weight) * 100.0, 2) if total_weight else 0.0
+    # Diagnostic-only normalization: compare the points earned against the
+    # maximum weight of inputs that actually arrived. This prevents missing
+    # provider fields from being mistaken for poor market conditions. It is
+    # deliberately NOT used for mandatory_pass, scanner ranking, or trade
+    # eligibility; callers must display it together with data_coverage.
+    available_points = sum(
+        float(item.get("points", 0) or 0)
+        for key, item in breakdown.items()
+        if availability.get(key, False)
+    )
+    observed_score = round((available_points / available_weight) * 100.0, 2) if available_weight else None
 
     return {
         "filter_score": filter_score,
+        "observed_score": observed_score,
         "score_data_coverage": data_coverage,
         "score_available_weight": round(available_weight, 2),
         "score_total_weight": round(total_weight, 2),

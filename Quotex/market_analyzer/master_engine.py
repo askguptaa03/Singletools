@@ -50,7 +50,7 @@ STRATEGY_LABELS = {
     "range_extreme_reversal": "Range High/Low Reversal",
     "momentum_continuation": "Momentum Continuation",
     "multi_timeframe_alignment": "Multi-Timeframe Alignment",
-    "exhaustion_reversal": "Exhaustion → Reversal",
+    "exhaustion_reversal": "★ Exhaustion & Reversal",
     "m_w_reversal": "M/W Structure Reversal",
     "triangle_breakout": "Triangle Breakout",
     "flag_pennant_continuation": "Flag/Pennant Continuation",
@@ -361,10 +361,43 @@ def _playbook(name, ctx):
         reasons += ["Primary structure bias"] if direction!="WAIT" else []
         reasons += ["Higher timeframe confirms direction"] if a else []
     elif name=="exhaustion_reversal":
-        direction="SELL" if s=="BULLISH" else "BUY" if s=="BEARISH" else ("BUY" if rng["position"]>.8 else "SELL" if rng["position"]<.2 else "WAIT")
-        a=can["exhaustion"] or (can["body_ratio"]<.35 and can["rejection"]); b=a and can["rejection"]; c=b and (zones["near_support"] if direction=="BUY" else zones["near_resistance"])
-        reasons += ["Move shows exhaustion"] if a else []
-        reasons += ["Reversal confirmation"] if b else []
+        # Conservative exhaustion/reversal playbook for the selected 1m chart.
+        # It requires an extended move, a genuine rejection/exhaustion candle,
+        # and a close in the reversal direction. RSI is supporting evidence,
+        # never a stand-alone overbought/oversold trigger.
+        rsi = _f(ind.get("rsi"), 50.0)
+        extended_up = s == "BULLISH" or rng["position"] >= 0.78
+        extended_down = s == "BEARISH" or rng["position"] <= 0.22
+        near_top = zones["near_resistance"] or rng["position"] >= 0.82
+        near_bottom = zones["near_support"] or rng["position"] <= 0.18
+        sell_context = extended_up and near_top
+        buy_context = extended_down and near_bottom
+        if sell_context and not buy_context:
+            direction = "SELL"
+        elif buy_context and not sell_context:
+            direction = "BUY"
+        else:
+            direction = "WAIT"
+        a = direction != "WAIT" and (can["exhaustion"] or (can["body_ratio"] < 0.35 and can["rejection"]))
+        b = a and can["rejection"] and can["direction"] == direction
+        # Third confirmation is optional, but adds evidence when momentum
+        # has rolled over. It cannot create a setup by itself.
+        c = b and ((direction == "SELL" and rsi >= 55) or (direction == "BUY" and rsi <= 45)
+                   or can["engulfing"])
+        if sell_context or buy_context:
+            reasons.append("Extended move reached a range/structure extreme")
+        if a:
+            reasons.append("Small-body exhaustion or wick rejection detected")
+        if b:
+            reasons.append("Closed candle confirms reversal direction")
+        if c:
+            reasons.append("RSI rollover or engulfing adds confirmation")
+        if direction == "WAIT":
+            blockers.append("No unambiguous extended move at a relevant extreme")
+        elif not a:
+            blockers.append("No exhaustion candle at the extreme")
+        elif not b:
+            blockers.append("Rejection candle has not closed in the reversal direction")
     elif name=="m_w_reversal":
         direction=pat["direction"]; a=pat["name"] in ("M / Double Top","W / Double Bottom"); b=a and can["direction"]==direction; c=b and can["rejection"]
         reasons += [pat["name"]] if a else []
@@ -391,27 +424,39 @@ def _playbook(name, ctx):
 
 
 def _performance_bonus(strategy: str, asset: Optional[str], timeframe: str, regime: str = "") -> float:
-    """Use only persisted out-of-sample/walk-forward evidence when present.
-    Missing evidence gives zero bonus; it never fabricates a win rate.
+    """Use only explicitly eligible, persisted OOS/walk-forward evidence.
+
+    A raw accuracy value or a small sample is not sufficient. The backtest
+    publisher marks rows eligible only after its sample and dataset checks.
+    Missing/unqualified evidence always contributes zero.
     """
-    candidates = []
     p = Path(__file__).resolve().parent / "master_strategy_performance.json"
-    candidates.append(p)
-    for key in (f"{asset}|{timeframe}|{regime}", f"*|{timeframe}|{regime}", f"*|{timeframe}|*"):
-        try:
-            data=json.loads(p.read_text())
-            row=data.get(key) or data.get(strategy, {})
-            if isinstance(row,dict) and row.get("strategy") not in (None,strategy):
-                continue
-            n=int(row.get("oos_samples",0) or 0)
-            acc=row.get("oos_accuracy")
-            if n>=100 and acc is not None:
-                # Cap the influence: historical evidence selects among valid setups;
-                # it cannot rescue a setup that fails mandatory confirmations.
-                return max(-8.0,min(8.0,(_f(acc,50.0)-50.0)*0.16))
-        except Exception:
-            pass
-    return 0.0
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return 0.0
+    if not isinstance(data, dict):
+        return 0.0
+    rows = data.get("results") if isinstance(data.get("results"), dict) else data
+    row = rows.get(strategy) if isinstance(rows, dict) else None
+    if not isinstance(row, dict):
+        return 0.0
+    if row.get("strategy") not in (None, strategy):
+        return 0.0
+    if row.get("timeframe") not in (None, timeframe):
+        return 0.0
+    if row.get("eligible_for_adaptive_bonus") is not True:
+        return 0.0
+    try:
+        n = int(row.get("oos_samples", 0) or 0)
+        acc = float(row.get("oos_accuracy"))
+    except (TypeError, ValueError):
+        return 0.0
+    if n < 100 or not math.isfinite(acc):
+        return 0.0
+    # OOS evidence can only rank already-valid setups; it cannot rescue a
+    # failed playbook confirmation. Influence is intentionally capped.
+    return max(-8.0, min(8.0, (acc - 50.0) * 0.16))
 
 def analyze(df: pd.DataFrame, indicators: Optional[Dict[str,Any]]=None,
             timeframe: str="1m", mode: str="adaptive",
@@ -444,7 +489,11 @@ def analyze(df: pd.DataFrame, indicators: Optional[Dict[str,Any]]=None,
          "range":_range(df),"volatility":_volatility(df),"pattern":_pattern(df),
          "mtf": mtf or {}}
     candidates=[]
-    names=[strategy] if mode=="selected-strategy" and strategy in STRATEGIES else STRATEGIES
+    if mode == "selected-strategy" and strategy not in STRATEGIES:
+        return {"signal":"WAIT","confidence_score":0,"strategy":None,"mode":mode,
+                "quality_mode":quality_mode,"wait_reason":"Choose a valid strategy before running My Strategy mode.",
+                "chart_reading":_chart_payload(ctx),"playbooks":[]}
+    names=[strategy] if mode=="selected-strategy" else STRATEGIES
     if mode=="13-factor":
         return {"signal":"WAIT","confidence_score":None,"strategy":None,"mode":mode,
                 "quality_mode":quality_mode,"wait_reason":"13-Factor mode selected; Master Playbook layer is bypassed.",
@@ -506,4 +555,7 @@ def _chart_payload(ctx):
 
 
 def strategy_catalog():
-    return [{"id":k,"name":STRATEGY_LABELS[k]} for k in STRATEGIES]
+    # Stable UI order: the user's requested featured strategy appears first.
+    ordered = ["exhaustion_reversal"] + [k for k in STRATEGIES if k != "exhaustion_reversal"]
+    return [{"id":k,"name":STRATEGY_LABELS[k],"featured":k == "exhaustion_reversal",
+             "priority":1 if k == "exhaustion_reversal" else 2} for k in ordered]

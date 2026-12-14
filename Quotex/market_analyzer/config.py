@@ -16,11 +16,12 @@ SESSION_FILE = "quotex/session.json"
 
 # ─── Timeframes to analyze ────────────────────────────────────────────────────
 # Key = human label used in output; Value = seconds (Quotex API timeframe).
-# Available: 30s, 1m, 2m, 3m, 5m, 10m, 15m, 30m, 45m, 1h, 2h, 3h, 4h
-ANALYSIS_TIMEFRAMES = ["1m", "5m", "15m"]
+# Project chart timeframe is intentionally fixed to 1 minute across scanner,
+# manual analysis, factor backtest and validation. Trade expiry is separate.
+ANALYSIS_TIMEFRAMES = ["1m"]
 
 # Main timeframe used for full indicator analysis and the report
-PRIMARY_TIMEFRAME = "5m"
+PRIMARY_TIMEFRAME = "1m"
 
 # ─── Candle history ───────────────────────────────────────────────────────────
 # Number of historical candles to download per timeframe.
