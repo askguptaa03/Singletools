@@ -226,11 +226,35 @@ function _renderCountdownInto(el, isoEnd, expiredText) {
 }
 
 function _tickAllCountdowns() {
-  document.querySelectorAll('[data-entry-window-end]').forEach((el) => {
+  document.querySelectorAll('[data-entry-timing]').forEach((el) => {
+    const closeAt = Date.parse(el.dataset.candleCloseAt || '');
+    const entryEnd = Date.parse(el.dataset.entryWindowEnd || '');
+    const durationEnd = Date.parse(el.dataset.tradeDurationEnd || '');
+    if (![closeAt, entryEnd, durationEnd].every(Number.isFinite)) return;
+    const now = Date.now();
+    const signal = el.dataset.signalDirection || 'UP';
+    if (now < closeAt - 10000) {
+      el.textContent = `Candle closes in ${_formatCountdownRemaining(closeAt - now) || '00:00'}`;
+      el.classList.remove('countdown-expired');
+    } else if (now < closeAt) {
+      el.textContent = `Prepare ${signal} · ${_formatCountdownRemaining(closeAt - now) || '00:00'}`;
+      el.classList.remove('countdown-expired');
+    } else if (now < entryEnd) {
+      el.textContent = `TAKE ${signal} · ${_formatCountdownRemaining(entryEnd - now) || '00:00'}`;
+      el.classList.remove('countdown-expired');
+    } else if (now < durationEnd) {
+      el.textContent = `Duration · ${_formatCountdownRemaining(durationEnd - now) || '00:00'}`;
+      el.classList.remove('countdown-expired');
+    } else {
+      el.textContent = 'Entry period ended';
+      el.classList.add('countdown-expired');
+    }
+  });
+  document.querySelectorAll('[data-entry-window-end]:not([data-entry-timing])').forEach((el) => {
     const isoEnd = el.dataset.entryWindowEnd;
     if (!isoEnd) return;
     const isRow = el.dataset.countdownKind === 'row';
-    _renderCountdownInto(el, isoEnd, isRow ? 'EXPIRED' : 'Signal expired');
+    _renderCountdownInto(el, isoEnd, isRow ? 'CLOSED' : 'Entry window closed');
   });
 }
 setInterval(_tickAllCountdowns, 1000);
@@ -404,7 +428,7 @@ function fillSignalCard(card, data, opts = {}) {
   const actionStatus = deriveActionStatus(data);
   if (f['action-status']) {
     if (actionStatus) {
-      const statusLabel = { TRADE: '🟢 TRADE', WATCH: '🟡 WATCH', NOT_TRADE: '🔴 NOT TRADE' }[actionStatus];
+      const statusLabel = { TRADE: 'TRADE READY', WATCH: 'WATCH', NOT_TRADE: 'NOT ELIGIBLE' }[actionStatus];
       f['action-status'].textContent = statusLabel;
       f['action-status'].className = `action-status-badge ${actionStatus.toLowerCase()}`;
       f['action-status'].hidden = false;
@@ -434,20 +458,20 @@ function fillSignalCard(card, data, opts = {}) {
   // than one setInterval per card.
   const ewEl = f['entry-window'];
   if (ewEl) {
-    if (sig !== 'WAIT' && data.entry_window_end) {
+    if (sig !== 'WAIT' && data.candle_close_at && data.entry_window_end && data.trade_duration_end) {
+      ewEl.dataset.entryTiming = 'true';
+      ewEl.dataset.candleCloseAt = data.candle_close_at;
       ewEl.dataset.entryWindowEnd = data.entry_window_end;
-      ewEl.dataset.countdownKind = 'card';
-      _renderCountdownInto(ewEl, data.entry_window_end);
+      ewEl.dataset.tradeDurationEnd = data.trade_duration_end;
+      ewEl.dataset.signalDirection = sig === 'BUY' ? 'UP' : 'DOWN';
+      _tickAllCountdowns();
     } else {
+      delete ewEl.dataset.entryTiming;
+      delete ewEl.dataset.candleCloseAt;
       delete ewEl.dataset.entryWindowEnd;
-      // CORRECTION #1: an actionable BUY/SELL with no real candle-derived
-      // expiry (entry_window_source === "unavailable" — backend could not
-      // establish a trustworthy broker candle boundary) must say so
-      // honestly rather than showing a bare dash that could be misread as
-      // "not applicable". WAIT still shows the plain dash — it never had
-      // a countdown concept to begin with, so there's nothing to call
-      // "unavailable".
-      ewEl.textContent = (sig !== 'WAIT') ? 'Countdown unavailable' : '—';
+      delete ewEl.dataset.tradeDurationEnd;
+      delete ewEl.dataset.signalDirection;
+      ewEl.textContent = (sig !== 'WAIT') ? 'Timing unavailable — fresh candle data needed' : '—';
       ewEl.classList.remove('countdown-expired');
     }
   }
@@ -1024,9 +1048,9 @@ onLiveOtcAssetsChanged(() => {
   if (el) el.textContent = SCAN_LIST.length;
 });
 
-const SCAN_TIMEFRAME = '1m'; // Product configuration: all scanner chart reads are 1-minute candles.
+let SCAN_TIMEFRAME = '1m'; // Loaded from saved scanner timeframe preferences.
 const SCAN_REQUEST_GAP_MS = 700;
-const SCAN_INTERVAL_MS = 3 * 60 * 1000;
+let SCAN_INTERVAL_MS = 60 * 1000;
 
 let _scanning = false;
 let _scanPaused = false;
@@ -1119,7 +1143,6 @@ async function runScan() {
 function renderScanResults(results) {
   const nonWait = results.filter((r) => r.mandatory_pass && (r.confluence || {}).signal !== 'WAIT');
   const sorted = [...nonWait].sort((a, b) => (b.confluence.confidence || 0) - (a.confluence.confidence || 0));
-
   const topBuy = sorted.find((r) => r.confluence.signal === 'BUY');
   const topSell = sorted.find((r) => r.confluence.signal === 'SELL');
   $('mini-top-buy').textContent = topBuy ? `${fmtLabel(topBuy.asset)} · ${topBuy.confluence.confidence}/100` : '—';
@@ -1128,26 +1151,78 @@ function renderScanResults(results) {
   const heroData = sorted[0];
   const heroSlot = $('hero-slot');
   if (heroData) {
-    const card = buildSignalCard();
-    fillSignalCard(card, heroData, { expiry: fmtExpiryFromTf(heroData.timeframe) });
-    heroSlot.innerHTML = '';
-    heroSlot.appendChild(card);
+    const heroKey = `${heroData.asset}|${heroData.timeframe}|${heroData.confluence.signal}`;
+    const heroSignature = `${heroKey}|${heroData.confluence.confidence}|${heroData.entry_window_end || ''}`;
+    let card = heroSlot.querySelector('[data-signal-card]');
+    if (!card || card.dataset.signalKey !== heroKey) {
+      card = buildSignalCard();
+      card.dataset.signalCard = 'true';
+      card.dataset.signalKey = heroKey;
+      heroSlot.replaceChildren(card);
+      card.dataset.renderSignature = '';
+    }
+    if (card.dataset.renderSignature !== heroSignature) {
+      fillSignalCard(card, heroData, { expiry: fmtExpiryFromTf(heroData.timeframe) });
+      card.dataset.renderSignature = heroSignature;
+    }
     setPayout(heroData.payout_pct);
-  } else {
-    heroSlot.innerHTML = `
-      <div class="glass-card signal-hero placeholder">
-        <span class="placeholder-icon">🌙</span>
-        <p>No active BUY/SELL setups right now.</p>
-        <p class="placeholder-sub">All scanned pairs are in WAIT or the market is closed. The scanner will try again shortly.</p>
-      </div>`;
+  } else if (!heroSlot.querySelector('.signal-hero.placeholder')) {
+    heroSlot.innerHTML = `<div class="glass-card signal-hero placeholder"><span class="placeholder-icon">—</span><p>No active BUY/SELL setups right now.</p><p class="placeholder-sub">The scanner will check again shortly.</p></div>`;
   }
 
   const listEl = $('signals-list');
-  if (sorted.length === 0) {
-    listEl.innerHTML = '<div class="tab-empty">No qualifying signals this cycle — check back soon.</div>';
-  } else {
-    listEl.innerHTML = sorted.map((r) => signalRowHtml(r)).join('');
-    bindSignalRowClicks(listEl, sorted);
+  reconcileSignalRows(listEl, sorted);
+}
+
+function reconcileSignalRows(container, rows) {
+  if (!container) return;
+  const existing = new Map([...container.querySelectorAll('.signal-row')].map((el) => [el.dataset.key, el]));
+  const wanted = new Set();
+  rows.forEach((r) => {
+    const key = `${r.asset}|${r.timeframe}`;
+    wanted.add(key);
+    const signature = `${r.confluence.signal}|${r.confluence.confidence}|${r.entry_window_end || ''}|${r.payout_pct || ''}`;
+    let row = existing.get(key);
+    if (!row) {
+      const template = document.createElement('template');
+      template.innerHTML = signalRowHtml(r).trim();
+      row = template.content.firstElementChild;
+      row.dataset.key = key;
+      row.dataset.renderSignature = signature;
+      row.addEventListener('click', () => {
+        const latest = (_lastScanResults || []).find((x) => `${x.asset}|${x.timeframe}` === key);
+        if (!latest) return;
+        selectManualAsset(latest.asset);
+        $('man-timeframe').value = latest.timeframe || '1m';
+        navigateTo('analyzer');
+        renderManualResult(latest);
+      });
+    } else if (row.dataset.renderSignature !== signature) {
+      const template = document.createElement('template');
+      template.innerHTML = signalRowHtml(r).trim();
+      const replacement = template.content.firstElementChild;
+      replacement.dataset.key = key;
+      replacement.dataset.renderSignature = signature;
+      row.replaceWith(replacement);
+      row = replacement;
+      row.addEventListener('click', () => {
+        const latest = (_lastScanResults || []).find((x) => `${x.asset}|${x.timeframe}` === key);
+        if (!latest) return;
+        selectManualAsset(latest.asset);
+        $('man-timeframe').value = latest.timeframe || '1m';
+        navigateTo('analyzer');
+        renderManualResult(latest);
+      });
+    }
+    const desiredIndex = [...container.children].indexOf(row);
+    const target = container.children[rows.indexOf(r)] || null;
+    if (target !== row) container.insertBefore(row, target);
+  });
+  existing.forEach((el, key) => { if (!wanted.has(key)) el.remove(); });
+  if (!rows.length && !container.querySelector('.tab-empty')) {
+    container.innerHTML = '<div class="tab-empty">No qualifying signals this cycle.</div>';
+  } else if (rows.length) {
+    container.querySelector('.tab-empty')?.remove();
   }
 }
 
@@ -1160,7 +1235,7 @@ function signalRowHtml(r) {
     ? `<span class="signal-row-countdown" data-entry-window-end="${r.entry_window_end}" data-countdown-kind="row">--:--</span>`
     : '';
   return `
-    <div class="signal-row" data-asset="${r.asset}">
+    <div class="signal-row" data-asset="${r.asset}" data-key="${r.asset}|${r.timeframe}">
       <div class="signal-row-left">
         <span class="trend-ico" style="color:${sig === 'BUY' ? 'var(--bull)' : sig === 'SELL' ? 'var(--bear)' : 'var(--wait)'}">${trendIco}</span>
         <div class="signal-row-pair">
@@ -1182,7 +1257,7 @@ function bindSignalRowClicks(container, results) {
       const data = results.find((r) => r.asset === row.dataset.asset);
       if (!data) return;
       selectManualAsset(data.asset);
-      $('man-timeframe').value = '1m';
+      $('man-timeframe').value = data.timeframe || '1m';
       navigateTo('analyzer');
       renderManualResult(data);
     });
@@ -1197,8 +1272,7 @@ function renderFullSignalsList() {
     return;
   }
   const sorted = _lastScanResults.filter((r) => r.mandatory_pass && ['BUY','SELL'].includes((r.confluence || {}).signal)).sort((a, b) => (b.confluence.confidence || 0) - (a.confluence.confidence || 0));
-  el.innerHTML = sorted.map((r) => signalRowHtml(r)).join('');
-  bindSignalRowClicks(el, sorted);
+  reconcileSignalRows(el, sorted);
 }
 
 function startAutoScan() {
@@ -1446,7 +1520,7 @@ async function runManualAnalysis() {
   const errorBox = $('man-error-box');
   const loadingSlot = $('man-loading-slot');
   const asset = $('man-asset').value;
-  const timeframe = $('man-timeframe').value;
+  const timeframe = ['1m', '2m', '3m'].includes($('man-timeframe').value) ? $('man-timeframe').value : '1m';
   const expiry = $('man-expiry').value;
   const masterOptions = await syncMasterConfigFromUi();
 
@@ -1481,8 +1555,8 @@ async function runManualAnalysis() {
 
   // Req 4: hide placeholder immediately (don't wait for the response)
   $('man-placeholder').hidden = true;
-  // Clear any previous result so the slot is empty while loading
-  $('man-result-slot').innerHTML = '';
+  // Keep the last completed result visible while the next analysis runs.
+  // This avoids a blank/flickering panel on slower market-data responses.
   errorBox.hidden = true;
 
   // Req 3: show loading skeleton with the asset being analyzed
@@ -1612,9 +1686,11 @@ $('man-analyze-btn').addEventListener('click', runManualAnalysis);
 async function loadMarkets() {
   const list = $('markets-list');
   if (!list || _activeView !== 'signals') return;
-  list.innerHTML = '<div class="tab-loading">Fetching prices…</div>';
+  if (!list.dataset.loaded) list.innerHTML = '<div class="tab-loading">Loading prices…</div>';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch('/api/live-prices');
+    const res = await fetch('/api/live-prices', { signal: controller.signal, cache: 'no-store' });
     const data = await res.json();
     if (data.error) { list.innerHTML = `<div class="tab-error">⚠ ${data.error}</div>`; return; }
     const prices = data.prices || {};
@@ -1638,13 +1714,16 @@ async function loadMarkets() {
         </div>`;
     }).join('');
 
+    list.dataset.loaded = 'true';
     list.querySelectorAll('.market-row').forEach((row) => {
       const go = () => { selectManualAsset(row.dataset.sym); navigateTo('analyzer'); };
       row.addEventListener('click', go);
       row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') go(); });
     });
   } catch (err) {
-    list.innerHTML = `<div class="tab-error">⚠ ${err.message}</div>`;
+    if (!list.dataset.loaded) list.innerHTML = `<div class="tab-error">⚠ ${err.name === 'AbortError' ? 'Price request timed out. Please retry.' : err.message}</div>`;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -1864,7 +1943,7 @@ function renderSettingsForm(settings) {
   slot.innerHTML = `
     <div class="settings-field-group">
       <div class="settings-field-group-title">General</div>
-      ${settingsFieldRow('Default Chart Timeframe', `<div class="field-select" aria-readonly="true">1M — fixed project timeframe</div><input type="hidden" data-path="general.default_timeframe" value="1m">`)}
+      ${settingsFieldRow('Default Chart Timeframe', `<select class="field-select" data-path="general.default_timeframe"><option value="1m" ${g.default_timeframe === '1m' ? 'selected' : ''}>1 Minute</option><option value="2m" ${g.default_timeframe === '2m' ? 'selected' : ''}>2 Minutes</option><option value="3m" ${g.default_timeframe === '3m' ? 'selected' : ''}>3 Minutes</option></select>`)}
       ${settingsFieldRow('Refresh Interval (s)', `<input class="field-input" type="number" min="5" max="600" data-path="general.refresh_interval_seconds" value="${g.refresh_interval_seconds}">`)}
       ${settingsFieldRow('Scanner Speed', `<select class="field-select" data-path="general.scanner_speed">
         ${['slow', 'normal', 'fast'].map((v) => `<option value="${v}" ${v === g.scanner_speed ? 'selected' : ''}>${v}</option>`).join('')}
@@ -1923,7 +2002,6 @@ function readSettingsFormPatch() {
 async function saveSettingsForm() {
   const btn = $('settings-save-btn');
   const patch = readSettingsFormPatch();
-  patch.general = patch.general || {}; patch.general.default_timeframe = '1m';
   setSettingsSaveState('Saving…', '');
   if (btn) btn.disabled = true;
   try {
@@ -2925,6 +3003,12 @@ function ssSetTfMode(custom) {
   $('ss-set-tf-mode-default').classList.toggle('active', !custom);
   $('ss-set-tf-mode-custom').classList.toggle('active', custom);
   $('ss-set-tf-grid').hidden = !custom;
+  if (!custom) {
+    _ssSelectedTimeframes = ['1m'];
+    $('ss-set-tf-grid').querySelectorAll('.chip-toggle').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.tf === '1m');
+    });
+  }
 }
 
 function ssApplySettingsToForm(scannerSettings) {
@@ -2938,10 +3022,14 @@ function ssApplySettingsToForm(scannerSettings) {
     chip.classList.toggle('active', _ssSelectedAssets.includes(chip.dataset.sym));
   });
 
-  _ssSelectedTimeframes = ['1m'];
-  ssSetTfMode(false);
+  _ssSelectedTimeframes = (tfs || []).filter((tf) => ['1m', '2m', '3m'].includes(tf));
+  if (!_ssSelectedTimeframes.length) _ssSelectedTimeframes = ['1m'];
+  ssSetTfMode(_ssSelectedTimeframes.length !== 1 || _ssSelectedTimeframes[0] !== '1m');
+  SCAN_TIMEFRAME = _ssSelectedTimeframes[0] || '1m';
+  const scanSeconds = Number(s.scan_interval || 60);
+  if (Number.isFinite(scanSeconds) && scanSeconds >= 15 && scanSeconds <= 600) SCAN_INTERVAL_MS = scanSeconds * 1000;
   $('ss-set-tf-grid').querySelectorAll('.chip-toggle').forEach((chip) => {
-    chip.classList.toggle('active', chip.dataset.tf === '1m');
+    chip.classList.toggle('active', _ssSelectedTimeframes.includes(chip.dataset.tf));
   });
 
   const minScore = s.minimum_filter_score ?? 0;
@@ -2975,7 +3063,7 @@ function ssReadFormAsPatch() {
     scanner: {
       scanner_enabled: $('ss-set-enabled-toggle').getAttribute('aria-checked') === 'true',
       enabled_assets: assetMode ? _ssSelectedAssets : [],
-      enabled_timeframes: ["1m"],
+      enabled_timeframes: _ssSelectedTimeframes.length ? [..._ssSelectedTimeframes] : ["1m"],
       minimum_filter_score: Number($('ss-set-min-filter-score').value) || 0,
       top_signals: topSignalsRaw === '' ? null : Number(topSignalsRaw),
       scan_interval: scanIntervalRaw === '' ? null : Number(scanIntervalRaw),
@@ -3075,7 +3163,7 @@ function initSmartScannerPage() {
         try { await Notification.requestPermission(); } catch (_) { /* notifications remain optional */ }
       }
       const res = await fetch('/api/scanner/start', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timeframes: ['1m'] }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timeframes: _ssSelectedTimeframes.length ? _ssSelectedTimeframes : ['1m'] }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.message || data.error || 'Failed to start scanner');
