@@ -164,7 +164,7 @@
             <label class="strategy-field">Scanner mode<select class="field-select" data-master-mode><option value="adaptive">Auto Adaptive · system selects</option><option value="selected-strategy">My Strategy · lock selection</option></select></label>
             <label class="strategy-field">My strategy<select class="field-select" data-master-strategy></select></label>
             <label class="strategy-field">Signal quality<select class="field-select" data-master-quality><option value="strict">Strict</option><option value="balanced">Balanced</option><option value="opportunity">Opportunity</option></select></label>
-            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">1M <small>Only</small></div></div>
+            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">Choose in Scanner Settings</div></div>
           </div>
           <p class="strategy-control-note">Auto Adaptive evaluates every eligible playbook per pair. My Strategy locks the selected playbook; if its setup is absent, result stays WAIT.</p>
         </section>
@@ -248,7 +248,7 @@
                   <span class="hero-fact-v" data-f="expiry">—</span>
                 </div>
                 <div class="hero-fact">
-                  <span class="hero-fact-k">Entry Window</span>
+                  <span class="hero-fact-k">Entry Timing</span>
                   <span class="hero-fact-v" data-f="entry-window">—</span>
                 </div>
                 <div class="hero-fact">
@@ -341,7 +341,7 @@
           <div id="man-asset-grid" class="asset-grid" role="listbox" aria-label="Asset selector"></div>
 
           <label class="field-label" for="man-timeframe">Timeframe</label>
-          <select id="man-timeframe" class="field-select"><option value="1m" selected>1 Minute (1M)</option></select>
+          <select id="man-timeframe" class="field-select"><option value="1m" selected>1 Minute (1M)</option><option value="2m">2 Minutes (2M)</option><option value="3m">3 Minutes (3M)</option></select>
 
           <div class="glass-card master-config-card" style="margin:12px 0;padding:12px;">
             <div class="panel-title" style="margin-bottom:10px;">Shared Strategy Engine</div>
@@ -672,7 +672,7 @@
             <label class="strategy-field">Scanner mode<select class="field-select" data-master-mode><option value="adaptive">Auto Adaptive</option><option value="selected-strategy">My Strategy</option></select></label>
             <label class="strategy-field">Strategy lock<select class="field-select" data-master-strategy></select></label>
             <label class="strategy-field">Quality<select class="field-select" data-master-quality><option value="strict">Strict</option><option value="balanced">Balanced</option><option value="opportunity">Opportunity</option></select></label>
-            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">1M <small>Only</small></div></div>
+            <div class="strategy-field"><span>Chart timeframe</span><div class="fixed-timeframe">Choose in Scanner Settings</div></div>
           </div>
           <p class="strategy-control-note">Changing this setting updates the shared configuration for all scanners and Manual Analyzer. Changes apply to the next analysis cycle.</p>
         </section>
@@ -704,8 +704,10 @@
           </div>
           <div id="ss-set-tf-grid" class="bt-asset-mode-row" hidden>
             <button class="chip-toggle active" type="button" data-tf="1m">1M</button>
+            <button class="chip-toggle" type="button" data-tf="2m">2M</button>
+            <button class="chip-toggle" type="button" data-tf="3m">3M</button>
           </div>
-          <p class="strategy-control-note">This workspace is configured for 1-minute charts. Expiry duration remains a separate setting.</p>
+          <p class="strategy-control-note">Choose the candle timeframe. Scan frequency and entry timing remain separate.</p>
 
           <label class="field-label" for="ss-set-min-filter-score" style="margin-top:14px;">
             Minimum Filter Score — <span id="ss-set-min-filter-score-val">0</span>
