@@ -280,7 +280,7 @@ function renderMetrics(container, data) {
   const cells = [
     ['Trend Strength', strength, adx != null ? `ADX ${adx}` : ''],
     ['Volatility', volatility, ind.atr_pct != null ? `ATR ${ind.atr_pct}%` : ''],
-    ['Confidence', `${conf.confidence}%`, 'Confluence score'],
+    [data.strategy_mode_active ? 'Evidence Score' : 'Confidence', `${conf.confidence}${data.strategy_mode_active ? '/100' : '%'}`, data.strategy_mode_active ? 'Playbook evidence · not win probability' : 'Confluence score'],
     ['Volume Confirmation', volumeConfirm, 'Cross-check vs legacy vote'],
   ];
   container.innerHTML = cells.map(([k, v, sub]) => `
@@ -414,6 +414,8 @@ function fillSignalCard(card, data, opts = {}) {
   }
 
   setGauge(f['gauge-circle'], f['gauge-value'], conf, sigClass);
+  if (f['gauge-suffix']) f['gauge-suffix'].textContent = data.strategy_mode_active ? '/100' : '%';
+  if (f['gauge-caption']) f['gauge-caption'].textContent = data.strategy_mode_active ? 'EVIDENCE' : 'STRENGTH';
   animateCount(f.score, conf);
   f.trend.textContent = trendWord(data.trend);
 
@@ -455,6 +457,12 @@ function fillSignalCard(card, data, opts = {}) {
   f.updated.textContent = _now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
     + ' · ' + _now.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
   f.payout.textContent = data.payout_pct ? `${data.payout_pct}%` : '—';
+  const freshnessEl = f['data-freshness'];
+  if (freshnessEl) {
+    const freshness = data.data_freshness || {};
+    freshnessEl.textContent = freshness.status === 'FRESH' && freshness.last_closed_candle_age_seconds != null
+      ? `Fresh · ${Math.round(freshness.last_closed_candle_age_seconds)}s` : 'Unknown';
+  }
 
   renderFilters(f.filters, data);
   renderMetrics(f.metrics, data);
@@ -710,6 +718,60 @@ document.addEventListener('click', (e) => {
   if (!notifPanel.hidden && !notifPanel.contains(e.target) && e.target !== $('notif-btn')) notifPanel.hidden = true;
 });
 
+async function loadStrategyCenter() {
+  const brokerEl = $('strategy-broker-performance');
+  const paperEl = $('strategy-paper-summary');
+  const signalsEl = $('strategy-paper-signals');
+  const riskEl = $('strategy-risk-status');
+  if (!brokerEl || !paperEl || !signalsEl) return;
+  const esc = (v) => String(v ?? '—').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  try {
+    const [perfRes, paperRes, journalRes, statusRes] = await Promise.all([
+      fetch('/api/strategy-performance'), fetch('/api/paper-trades?limit=100'),
+      fetch('/api/signal-journal?limit=30'), fetch('/api/scanner/status')
+    ]);
+    const perf = perfRes.ok ? await perfRes.json() : {strategies: []};
+    const paper = paperRes.ok ? await paperRes.json() : {by_strategy: [], trades: []};
+    const journal = journalRes.ok ? await journalRes.json() : {signals: []};
+    const status = statusRes.ok ? await statusRes.json() : {};
+    brokerEl.innerHTML = (perf.strategies || []).length ? perf.strategies.map((x) => `
+      <article class="strategy-metric-card"><b>${esc(x.strategy_label)}</b><strong>${x.observed_win_rate_pct == null ? '—' : `${x.observed_win_rate_pct}%`}</strong><span>${x.verified_correlations} linked verified settlements · ${x.wins}W / ${x.losses}L / ${x.draws}D</span></article>`).join('')
+      : '<div class="tab-empty">No verified broker settlements are currently linked to strategy signals. No win-rate claim is available yet.</div>';
+    const oos = perf.oos_validation || {};
+    const oosNote = document.createElement('p');
+    oosNote.className = 'page-intro small';
+    oosNote.textContent = oos.available
+      ? `${oos.eligible_strategies} strategies have eligible OOS records (100+ samples) in the adaptive evidence file.`
+      : 'No eligible out-of-sample strategy evidence yet. Adaptive performance bonuses remain neutral; do not interpret evidence scores as win probabilities.';
+    brokerEl.appendChild(oosNote);
+    paperEl.innerHTML = (paper.by_strategy || []).length ? paper.by_strategy.map((x) => `
+      <article class="strategy-metric-card paper"><b>${esc(x.strategy_label)}</b><strong>${x.user_marked_win_rate_pct == null ? '—' : `${x.user_marked_win_rate_pct}%`}</strong><span>${x.paper_samples} user-marked samples · ${x.wins}W / ${x.losses}L / ${x.draws}D</span></article>`).join('')
+      : '<div class="tab-empty">No paper outcomes marked yet.</div>';
+    const trades = new Map((paper.trades || []).map((x) => [x.signal_id, x]));
+    const rows = (journal.signals || []).filter((x) => x.signal === 'BUY' || x.signal === 'SELL').slice(0, 12);
+    signalsEl.innerHTML = rows.length ? rows.map((x) => {
+      const done = trades.get(x.signal_id);
+      return `<div class="paper-signal-row"><div class="paper-signal-info"><b>${esc(x.asset)} · ${esc(x.signal)}</b><span>${esc(x.strategy_label || x.strategy || 'Strategy pending')} · ${esc(x.timeframe || '1m')}</span></div><div class="paper-actions">${done ? `<span class="paper-marked">Marked ${esc(done.outcome)}</span>` : ['WIN','LOSS','DRAW'].map((o) => `<button type="button" class="paper-mark-btn ${o.toLowerCase()}" data-paper-signal="${esc(x.signal_id)}" data-paper-outcome="${o}">${o}</button>`).join('')}</div></div>`;
+    }).join('') : '<div class="tab-empty">No qualified recommendations in the signal journal yet. Run a scanner first.</div>';
+    signalsEl.querySelectorAll('[data-paper-signal]').forEach((btn) => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/paper-trades', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({signal_id:btn.dataset.paperSignal, outcome:btn.dataset.paperOutcome})});
+        const d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error || 'Unable to save paper outcome');
+        await loadStrategyCenter();
+      } catch (e) { btn.disabled = false; alert(e.message); }
+    }));
+    const guard = status.risk_guard || {};
+    if ($('risk-pause-enabled')) $('risk-pause-enabled').checked = !!guard.enabled;
+    if ($('risk-loss-limit')) $('risk-loss-limit').value = guard.limit || 3;
+    riskEl.textContent = guard.enabled ? `ACTIVE · ${guard.verified_loss_streak ?? 0}/${guard.limit} consecutive verified losses` : 'OFF / UNAVAILABLE';
+    riskEl.classList.toggle('risk-warning', !!guard.enabled && Number(guard.verified_loss_streak) >= Number(guard.limit));
+  } catch (e) {
+    brokerEl.innerHTML = `<div class="tab-empty">Unable to load strategy evidence: ${esc(e.message)}</div>`;
+  }
+}
+
 /* ── Home dashboard: read-only status sync; never starts a scanner ───────── */
 async function loadHomeDashboard() {
   const stateEl = $('home-scanner-state');
@@ -740,7 +802,7 @@ async function loadHomeDashboard() {
  * Navigation: bottom nav + segmented tabs share the same view state
  * ──────────────────────────────────────────────────────────────────────────── */
 
-const VIEWS = ['home', 'scanner', 'analyzer', 'signals', 'history', 'settings', 'backtest', 'indicators', 'session', 'smart-scanner', 'validation', 'learning', 'ai-health'];
+const VIEWS = ['home', 'scanner', 'analyzer', 'signals', 'history', 'settings', 'backtest', 'indicators', 'session', 'smart-scanner', 'validation', 'learning', 'ai-health', 'strategy-center'];
 let _activeView = 'home';
 let _scanTimer = null;
 let _marketsTimer = null;
@@ -770,6 +832,7 @@ function navigateTo(name) {
   $('page-validation').hidden = name !== 'validation';
   $('page-learning').hidden = name !== 'learning';
   $('page-ai-health').hidden = name !== 'ai-health';
+  $('page-strategy-center').hidden = name !== 'strategy-center';
 
   document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === name));
   document.querySelectorAll('.seg-tab[data-view]').forEach((b) => {
@@ -836,14 +899,29 @@ function navigateTo(name) {
   if (name === 'ai-health') {
     initAiHealthPage();
   }
+  if (name === 'strategy-center') {
+    loadStrategyCenter();
+  }
   if (name === 'home') {
     loadHomeDashboard();
   }
 }
 
 document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
+if ($('strategy-center-refresh')) $('strategy-center-refresh').addEventListener('click', loadStrategyCenter);
+if ($('risk-settings-save')) $('risk-settings-save').addEventListener('click', async () => {
+  const enabled = $('risk-pause-enabled').checked;
+  const limit = Math.max(1, Math.min(20, Number($('risk-loss-limit').value) || 3));
+  try {
+    const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({risk_controls:{verified_loss_streak_pause_enabled:enabled, verified_loss_streak_limit:limit}})});
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || 'Unable to save risk settings');
+    await loadStrategyCenter();
+  } catch (e) { alert(e.message); }
+});
 document.querySelectorAll('.seg-tab[data-view]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.view)));
-document.querySelectorAll('.quick-link-btn[data-nav], .home-mode-card[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
+document.querySelectorAll('.quick-link-btn[data-nav], .home-mode-card[data-nav], .home-strategy-link[data-nav]').forEach((btn) => btn.addEventListener('click', () => navigateTo(btn.dataset.nav)));
 
 /* ── Auto Scanner explicit toggle ────────────────────────────────────────── */
 function syncAutoScanToggleUI() {
@@ -946,7 +1024,7 @@ onLiveOtcAssetsChanged(() => {
   if (el) el.textContent = SCAN_LIST.length;
 });
 
-const SCAN_TIMEFRAME = window._DEFAULT_TF || '5m';
+const SCAN_TIMEFRAME = '1m'; // Product configuration: all scanner chart reads are 1-minute candles.
 const SCAN_REQUEST_GAP_MS = 700;
 const SCAN_INTERVAL_MS = 3 * 60 * 1000;
 
@@ -973,6 +1051,22 @@ function fmtExpiryFromTf(tf) {
 
 async function runScan() {
   if (_scanning || _scanPaused) return;
+  // The same verified broker loss-streak guard used by the server scanner
+  // also stops this client-side Auto Scanner before beginning another cycle.
+  try {
+    const guardResponse = await fetch('/api/risk/status', { cache: 'no-store' });
+    const guardStatus = guardResponse.ok ? await guardResponse.json() : {};
+    const guard = guardStatus.risk_guard || {};
+    if (guard.enabled && Number(guard.verified_loss_streak) >= Number(guard.limit || 3)) {
+      _autoScanEnabled = false;
+      stopAutoScan();
+      syncAutoScanToggleUI();
+      setStatus('paused', 'Paused by verified loss protection');
+      const sub = $('auto-scan-status-sub');
+      if (sub) sub.textContent = `Paused · ${guard.verified_loss_streak} consecutive verified losses`;
+      return;
+    }
+  } catch (_) { /* A risk-status fetch failure never fabricates a loss streak. */ }
   _scanning = true;
   setStatus('scanning', 'Scanning');
   const results = [];
@@ -1003,7 +1097,7 @@ async function runScan() {
       renderScanResults(results);
       // Fix 1 (Phase 8): don't pollute History with WAIT — same signal
       // check pushNotification() already uses.
-      if ((res.data.confluence || {}).signal !== 'WAIT') {
+      if (res.data.mandatory_pass && (res.data.confluence || {}).signal !== 'WAIT') {
         saveToHistory(res.data);
         pushNotification(res.data);
       }
@@ -1013,7 +1107,7 @@ async function runScan() {
   }
 
   _lastScanResults = results;
-  const nonWait = results.filter((r) => (r.confluence || {}).signal !== 'WAIT');
+  const nonWait = results.filter((r) => r.mandatory_pass && (r.confluence || {}).signal !== 'WAIT');
   bumpSignalsToday(nonWait.length);
 
   renderScanResults(results);
@@ -1023,13 +1117,13 @@ async function runScan() {
 }
 
 function renderScanResults(results) {
-  const nonWait = results.filter((r) => (r.confluence || {}).signal !== 'WAIT');
+  const nonWait = results.filter((r) => r.mandatory_pass && (r.confluence || {}).signal !== 'WAIT');
   const sorted = [...nonWait].sort((a, b) => (b.confluence.confidence || 0) - (a.confluence.confidence || 0));
 
   const topBuy = sorted.find((r) => r.confluence.signal === 'BUY');
   const topSell = sorted.find((r) => r.confluence.signal === 'SELL');
-  $('mini-top-buy').textContent = topBuy ? `${fmtLabel(topBuy.asset)} · ${topBuy.confluence.confidence}%` : '—';
-  $('mini-top-sell').textContent = topSell ? `${fmtLabel(topSell.asset)} · ${topSell.confluence.confidence}%` : '—';
+  $('mini-top-buy').textContent = topBuy ? `${fmtLabel(topBuy.asset)} · ${topBuy.confluence.confidence}/100` : '—';
+  $('mini-top-sell').textContent = topSell ? `${fmtLabel(topSell.asset)} · ${topSell.confluence.confidence}/100` : '—';
 
   const heroData = sorted[0];
   const heroSlot = $('hero-slot');
@@ -1088,7 +1182,7 @@ function bindSignalRowClicks(container, results) {
       const data = results.find((r) => r.asset === row.dataset.asset);
       if (!data) return;
       selectManualAsset(data.asset);
-      $('man-timeframe').value = data.timeframe;
+      $('man-timeframe').value = '1m';
       navigateTo('analyzer');
       renderManualResult(data);
     });
@@ -1102,16 +1196,21 @@ function renderFullSignalsList() {
     el.innerHTML = '<div class="tab-empty">Run the Auto Scanner to populate this list.</div>';
     return;
   }
-  const sorted = [..._lastScanResults].sort((a, b) => (b.confluence.confidence || 0) - (a.confluence.confidence || 0));
+  const sorted = _lastScanResults.filter((r) => r.mandatory_pass && ['BUY','SELL'].includes((r.confluence || {}).signal)).sort((a, b) => (b.confluence.confidence || 0) - (a.confluence.confidence || 0));
   el.innerHTML = sorted.map((r) => signalRowHtml(r)).join('');
   bindSignalRowClicks(el, sorted);
 }
 
 function startAutoScan() {
-  $('stat-assets').textContent = SCAN_LIST.length;
-  if (_lastScanResults.length === 0) runScan();
-  clearInterval(_scanTimer);
-  _scanTimer = setInterval(() => { if (!_scanPaused) runScan(); }, SCAN_INTERVAL_MS);
+  // Persist the shared strategy selection before the first scan cycle.
+  // syncMasterConfigFromControls() resolves even on failure (and reports it),
+  // so the scanner can still start with the last server-confirmed config.
+  syncMasterConfigFromControls(document.querySelector('#view-scanner')).finally(() => {
+    $('stat-assets').textContent = SCAN_LIST.length;
+    if (_lastScanResults.length === 0) runScan();
+    clearInterval(_scanTimer);
+    _scanTimer = setInterval(() => { if (!_scanPaused) runScan(); }, SCAN_INTERVAL_MS);
+  });
 }
 function stopAutoScan() {
   clearInterval(_scanTimer);
@@ -1223,45 +1322,78 @@ function selectManualAsset(sym) {
 
 let _manLoading = false;
 
+function masterControlRoot(el) {
+  return el?.closest('.strategy-control-card, .master-config-card') || document;
+}
+
+function populateMasterControls() {
+  document.querySelectorAll('[data-master-strategy]').forEach((sel) => {
+    const current = sel.value || _masterConfig.strategy || 'exhaustion_reversal';
+    sel.innerHTML = (_masterConfig.strategies || []).map((item) =>
+      `<option value="${item.id}">${item.featured ? '★ ' : ''}${item.name.replace(/^★\s*/, '')}${item.featured ? ' · Featured' : ''}</option>`
+    ).join('');
+    sel.value = current;
+    if (!sel.value) sel.value = 'exhaustion_reversal';
+  });
+  document.querySelectorAll('[data-master-mode]').forEach((el) => { el.value = _masterConfig.mode || 'adaptive'; });
+  document.querySelectorAll('[data-master-quality]').forEach((el) => { el.value = _masterConfig.quality_mode || 'balanced'; });
+  document.querySelectorAll('[data-master-strategy]').forEach((el) => { el.value = _masterConfig.strategy || 'exhaustion_reversal'; });
+  document.querySelectorAll('[data-master-mode]').forEach((el) => {
+    const root = masterControlRoot(el);
+    const strategy = root.querySelector('[data-master-strategy]');
+    if (strategy) strategy.disabled = el.value !== 'selected-strategy';
+  });
+}
+
 async function loadMasterConfig() {
   try {
     const r = await fetch('/api/master/config', { cache: 'no-store' });
     const d = await r.json();
-    if (r.ok) {
-      _masterConfig = d;
-      const sel = $('man-master-strategy');
-      if (sel) {
-        sel.innerHTML = (_masterConfig.strategies || []).map(s =>
-          `<option value="${s.id}">${s.name}</option>`
-        ).join('');
-        if (_masterConfig.strategy) sel.value = _masterConfig.strategy;
-      }
-      if ($('man-master-mode')) $('man-master-mode').value = _masterConfig.mode || 'adaptive';
-      if ($('man-master-quality')) $('man-master-quality').value = _masterConfig.quality_mode || 'balanced';
-    }
+    if (r.ok) { _masterConfig = d; populateMasterControls(); }
   } catch (_) {}
+}
+
+function readMasterOptions(root) {
+  const mode = root.querySelector('[data-master-mode]')?.value || _masterConfig.mode || 'adaptive';
+  const strategy = root.querySelector('[data-master-strategy]')?.value || _masterConfig.strategy || 'exhaustion_reversal';
+  const quality_mode = root.querySelector('[data-master-quality]')?.value || _masterConfig.quality_mode || 'balanced';
+  return { mode, strategy, quality_mode };
+}
+
+async function syncMasterConfigFromControls(root = document.querySelector('.master-config-card')) {
+  const options = readMasterOptions(root || document);
+  try {
+    const r = await fetch('/api/master/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.error) throw new Error(d.error || 'Unable to save strategy settings');
+    _masterConfig = d;
+    populateMasterControls();
+  } catch (e) {
+    console.warn('Strategy settings not saved:', e.message);
+  }
+  return options;
 }
 
 function masterOptionsFromUi() {
-  const mode = $('man-master-mode')?.value || _masterConfig.mode || 'adaptive';
-  const strategy = $('man-master-strategy')?.value || null;
-  const quality_mode = $('man-master-quality')?.value || _masterConfig.quality_mode || 'balanced';
-  return { mode, strategy: mode === 'selected-strategy' ? strategy : null, quality_mode };
+  return readMasterOptions(document.querySelector('.master-config-card') || document);
 }
 
 async function syncMasterConfigFromUi() {
-  const options = masterOptionsFromUi();
-  try {
-    const r = await fetch('/api/master/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: options.mode, strategy: options.strategy, quality_mode: options.quality_mode }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) _masterConfig = d;
-  } catch (_) {}
-  return options;
+  return syncMasterConfigFromControls(document.querySelector('.master-config-card') || document);
 }
+
+document.querySelectorAll('[data-master-mode], [data-master-strategy], [data-master-quality]').forEach((el) => {
+  el.addEventListener('change', async () => {
+    const root = masterControlRoot(el);
+    const modeEl = root.querySelector('[data-master-mode]');
+    const strategyEl = root.querySelector('[data-master-strategy]');
+    if (strategyEl && modeEl) strategyEl.disabled = modeEl.value !== 'selected-strategy';
+    await syncMasterConfigFromControls(root);
+  });
+});
 
 function renderMasterResult(data, container) {
   const m = data.master_analysis;
@@ -1400,7 +1532,7 @@ async function runManualAnalysis() {
 
   // Fix 1 (Phase 8): don't pollute History with WAIT — same signal check
   // pushNotification() already uses.
-  if ((res.data.confluence || {}).signal !== 'WAIT') {
+  if (res.data.mandatory_pass && (res.data.confluence || {}).signal !== 'WAIT') {
     saveToHistory(res.data);
     pushNotification(res.data);
   }
@@ -1445,8 +1577,15 @@ function renderFilterScoreBreakdown(data, container) {
   const coverageText = Number.isFinite(coverage)
     ? ` · Data coverage: ${coverage.toFixed(0)}%`
     : '';
+  const observed = Number(data.observed_score);
+  const observedText = Number.isFinite(observed) ? `${observed.toFixed(1)} / 100` : 'Not enough data';
   section.innerHTML = `<div class="section-head"><h3 class="section-title">Filter Score Breakdown</h3><strong class="score-breakdown-total">${Number(data.filter_score || 0).toFixed(1)} / 100</strong></div>
-    <p class="page-intro small">Setup-quality score, not win probability. Missing inputs are identified separately${coverageText}. The score formula is unchanged.</p>
+    <div class="score-diagnostic-strip">
+      <div><span>Raw setup score</span><strong>${Number(data.filter_score || 0).toFixed(1)}</strong><small>Original score used by existing rules</small></div>
+      <div><span>Available-data score</span><strong>${observedText}</strong><small>Diagnostic only · never changes eligibility</small></div>
+      <div><span>Data coverage</span><strong>${Number.isFinite(coverage) ? `${coverage.toFixed(0)}%` : '—'}</strong><small>Share of scoring inputs received</small></div>
+    </div>
+    <p class="page-intro small">Neither score is win probability. The available-data score only normalizes over inputs actually received; mandatory gates and scanner eligibility continue to use the original rules${coverageText}.</p>
     <div class="score-breakdown-grid">${rows}</div>
     <p class="page-intro small">Mandatory gates: ${(data.passed_filters || []).join(', ') || 'none'} · Failed: ${(data.failed_filters || []).join(', ') || 'none'}</p>`;
   container.appendChild(section);
@@ -1725,9 +1864,7 @@ function renderSettingsForm(settings) {
   slot.innerHTML = `
     <div class="settings-field-group">
       <div class="settings-field-group-title">General</div>
-      ${settingsFieldRow('Default Timeframe', `<select class="field-select" data-path="general.default_timeframe">
-        ${(window._TIMEFRAMES || []).map((tf) => `<option value="${tf}" ${tf === g.default_timeframe ? 'selected' : ''}>${tf}</option>`).join('')}
-      </select>`)}
+      ${settingsFieldRow('Default Chart Timeframe', `<div class="field-select" aria-readonly="true">1M — fixed project timeframe</div><input type="hidden" data-path="general.default_timeframe" value="1m">`)}
       ${settingsFieldRow('Refresh Interval (s)', `<input class="field-input" type="number" min="5" max="600" data-path="general.refresh_interval_seconds" value="${g.refresh_interval_seconds}">`)}
       ${settingsFieldRow('Scanner Speed', `<select class="field-select" data-path="general.scanner_speed">
         ${['slow', 'normal', 'fast'].map((v) => `<option value="${v}" ${v === g.scanner_speed ? 'selected' : ''}>${v}</option>`).join('')}
@@ -1773,7 +1910,7 @@ function readSettingsFormPatch() {
     let val;
     if (el.classList.contains('switch')) {
       val = el.getAttribute('aria-checked') === 'true';
-    } else if (el.tagName === 'SELECT') {
+    } else if (el.tagName === 'SELECT' || el.type === 'hidden') {
       val = el.value;
     } else {
       val = el.value === '' ? null : Number(el.value);
@@ -1786,6 +1923,7 @@ function readSettingsFormPatch() {
 async function saveSettingsForm() {
   const btn = $('settings-save-btn');
   const patch = readSettingsFormPatch();
+  patch.general = patch.general || {}; patch.general.default_timeframe = '1m';
   setSettingsSaveState('Saving…', '');
   if (btn) btn.disabled = true;
   try {
@@ -1838,7 +1976,7 @@ async function loadSettingsBackups() {
       </div>`).join('');
     list.querySelectorAll('.settings-backup-restore-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm('Restore this backup? Current settings will be overwritten (a fresh backup is not auto-created).')) return;
+        if (!confirm('Restore this backup? A backup of your current settings will be created first.')) return;
         try {
           const res = await fetch('/api/settings/backups/restore', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1913,7 +2051,7 @@ function initSettingsPage() {
   if (resetBtn && !resetBtn._wired) {
     resetBtn._wired = true;
     resetBtn.addEventListener('click', async () => {
-      if (!confirm('Reset ALL settings to their shipped defaults? This does not affect DEFAULT_CONFLUENCE_WEIGHTS or _DEFAULT_8F_WEIGHTS in analyzer.py/backtest.py, only your Settings overrides.')) return;
+      if (!confirm('Reset ALL settings to their shipped defaults? A pre-reset backup will be created first. This only resets Settings overrides, not analyzer/backtest source defaults.')) return;
       try {
         const res = await fetch('/api/settings/reset', { method: 'POST' });
         const data = await res.json();
@@ -2188,6 +2326,7 @@ function initBacktestPage() {
   if (_btInited) { pollBacktestStatus(); return; }
   _btInited = true;
   btBuildAssetGrid();
+  initMasterStrategyBacktest();
 
   $('bt-mode-all').addEventListener('click', () => {
     $('bt-mode-all').classList.add('active');
@@ -2228,6 +2367,73 @@ function initBacktestPage() {
 
   pollBacktestStatus();
   loadBacktestResults();
+}
+
+/* ── Master Strategy Walk-Forward Backtest ───────────────────────────────── */
+let _msbtSelectedAssets = [];
+let _msbtTimer = null;
+let _msbtInited = false;
+function msbtError(message) {
+  const box = $('msbt-error'); if (!box) return;
+  box.textContent = message; box.hidden = false;
+}
+function msbtBuildAssetGrid() {
+  const grid = $('msbt-asset-grid'); if (!grid) return;
+  grid.innerHTML = (window._OTC_ASSETS || []).map((sym) => `<button type="button" class="asset-chip" data-sym="${sym}">${fmtLabel(sym)}</button>`).join('');
+  grid.querySelectorAll('.asset-chip').forEach((chip) => chip.addEventListener('click', () => {
+    const sym = chip.dataset.sym, idx = _msbtSelectedAssets.indexOf(sym);
+    if (idx < 0) { _msbtSelectedAssets.push(sym); chip.classList.add('active'); }
+    else { _msbtSelectedAssets.splice(idx, 1); chip.classList.remove('active'); }
+  }));
+}
+function msbtRenderStatus(status) {
+  $('msbt-state').textContent = status.state || 'STOPPED';
+  $('msbt-progress-pct').textContent = `${status.percent_complete || 0}%`;
+  $('msbt-progress-fill').style.width = `${status.percent_complete || 0}%`;
+  $('msbt-current').textContent = status.current_asset ? fmtLabel(status.current_asset) : '—';
+  $('msbt-processed').textContent = `${status.processed_assets || 0} / ${status.total_assets || 0}`;
+  const running = !!status.running;
+  $('msbt-run-btn').hidden = running;
+  $('msbt-pause-btn').hidden = !running || status.paused;
+  $('msbt-resume-btn').hidden = !status.paused;
+  $('msbt-stop-btn').hidden = !running;
+  if (running && !_msbtTimer) _msbtTimer = setInterval(msbtPoll, 2000);
+  if (!running && _msbtTimer) { clearInterval(_msbtTimer); _msbtTimer = null; msbtLoadResults(); }
+}
+async function msbtPoll() {
+  try { const r = await fetch('/api/master-strategy-backtest/status'); const d = await r.json(); msbtRenderStatus(d); }
+  catch (e) { msbtError(`Status unavailable: ${e.message}`); }
+}
+async function msbtLoadResults() {
+  try {
+    const r = await fetch('/api/master-strategy-backtest/results'); const d = await r.json();
+    const rows = Object.entries((d.summary || {}).strategies || {});
+    $('msbt-result-count').textContent = rows.length;
+    $('msbt-results').innerHTML = rows.length ? rows.map(([id, x]) => `<tr><td>${String(x.strategy || id).replace(/</g, '&lt;')}</td><td>${x.oos_samples}</td><td>${x.oos_wins}</td><td>${x.oos_losses}</td><td>${x.oos_ties}</td><td>${x.oos_accuracy == null ? '—' : `${x.oos_accuracy}%`}</td><td>${Number(x.net_return_per_unit || 0).toFixed(2)}</td><td>${x.assets_tested}</td></tr>`).join('') : '<tr><td colspan="8">No results yet.</td></tr>';
+    $('msbt-warning').textContent = (d.summary || {}).warning || 'No strategy backtest has run yet.';
+  } catch (e) { msbtError(`Could not load results: ${e.message}`); }
+}
+function initMasterStrategyBacktest() {
+  if (_msbtInited) { msbtPoll(); msbtLoadResults(); return; }
+  _msbtInited = true; msbtBuildAssetGrid();
+  $('msbt-mode-all').addEventListener('click', () => { $('msbt-mode-all').classList.add('active'); $('msbt-mode-custom').classList.remove('active'); $('msbt-asset-grid').hidden = true; });
+  $('msbt-mode-custom').addEventListener('click', () => { $('msbt-mode-custom').classList.add('active'); $('msbt-mode-all').classList.remove('active'); $('msbt-asset-grid').hidden = false; });
+  $('msbt-run-btn').addEventListener('click', async () => {
+    const all = $('msbt-mode-all').classList.contains('active');
+    const assets = all ? (window._OTC_ASSETS || []) : _msbtSelectedAssets;
+    if (!assets.length) { msbtError('Choose at least one OTC asset.'); return; }
+    $('msbt-run-btn').disabled = true;
+    try {
+      const r = await fetch('/api/master-strategy-backtest/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({assets, candle_count:Number($('msbt-candles').value), horizon:Number($('msbt-horizon').value), payout_pct:Number($('msbt-payout').value)}) });
+      const d = await r.json(); if (!r.ok || !d.ok) throw new Error(d.error || 'Could not start strategy backtest');
+      await msbtPoll();
+    } catch (e) { msbtError(e.message); }
+    finally { $('msbt-run-btn').disabled = false; }
+  });
+  $('msbt-pause-btn').addEventListener('click', async () => { await fetch('/api/master-strategy-backtest/pause',{method:'POST'}); msbtPoll(); });
+  $('msbt-resume-btn').addEventListener('click', async () => { await fetch('/api/master-strategy-backtest/resume',{method:'POST'}); msbtPoll(); });
+  $('msbt-stop-btn').addEventListener('click', async () => { if (!confirm('Stop after the current asset finishes?')) return; await fetch('/api/master-strategy-backtest/stop',{method:'POST'}); msbtPoll(); });
+  msbtPoll(); msbtLoadResults();
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -2732,10 +2938,10 @@ function ssApplySettingsToForm(scannerSettings) {
     chip.classList.toggle('active', _ssSelectedAssets.includes(chip.dataset.sym));
   });
 
-  _ssSelectedTimeframes = [...tfs];
-  ssSetTfMode(tfs.length > 0);
+  _ssSelectedTimeframes = ['1m'];
+  ssSetTfMode(false);
   $('ss-set-tf-grid').querySelectorAll('.chip-toggle').forEach((chip) => {
-    chip.classList.toggle('active', _ssSelectedTimeframes.includes(chip.dataset.tf));
+    chip.classList.toggle('active', chip.dataset.tf === '1m');
   });
 
   const minScore = s.minimum_filter_score ?? 0;
@@ -2769,7 +2975,7 @@ function ssReadFormAsPatch() {
     scanner: {
       scanner_enabled: $('ss-set-enabled-toggle').getAttribute('aria-checked') === 'true',
       enabled_assets: assetMode ? _ssSelectedAssets : [],
-      enabled_timeframes: tfMode ? _ssSelectedTimeframes : [],
+      enabled_timeframes: ["1m"],
       minimum_filter_score: Number($('ss-set-min-filter-score').value) || 0,
       top_signals: topSignalsRaw === '' ? null : Number(topSignalsRaw),
       scan_interval: scanIntervalRaw === '' ? null : Number(scanIntervalRaw),
@@ -2862,13 +3068,14 @@ function initSmartScannerPage() {
 
   $('ss-start-btn').addEventListener('click', async () => {
     try {
+      await syncMasterConfigFromControls(document.querySelector('#page-smart-scanner'));
       _ssScannerStartedAt = Date.now();
       _ssNotifiedSignalKeys.clear();
       if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         try { await Notification.requestPermission(); } catch (_) { /* notifications remain optional */ }
       }
       const res = await fetch('/api/scanner/start', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timeframes: ['1m'] }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.message || data.error || 'Failed to start scanner');
@@ -2925,13 +3132,13 @@ function initSmartScannerPage() {
 let _vInited = false;
 let _vPollTimer = null;
 let _vSelectedAssets = [];        // [] == "All OTC" (same convention as Smart Scanner settings)
-let _vSelectedTimeframes = ['5m']; // matches the '5m'-active-by-default chip rendered in Step 2
+let _vSelectedTimeframes = ['1m']; // project chart timeframe is fixed at 1m
 // B1 fix: all 13 supported indicators, not hardcoded to the original 3.
 // window._VALIDATION_INDICATORS is server-rendered from indicator_registry.get_registry()
 // (see app.py index() and templates/index.html) — [{id, name}, ...], 13 entries.
 const _vAllIndicators = window._VALIDATION_INDICATORS || [];
 let _vSelectedIndicators = _vAllIndicators.map((i) => i.id); // all active by default
-let _vHistory = [];                // session-only, in-memory — never persisted, per spec
+let _vHistory = [];                // hydrated from persistent ValidationHistoryStore
 let _vLastHistorizedFinishedAt = null; // dedupe key so one completed run adds history once
 
 function vShowError(msg) {
@@ -3018,11 +3225,7 @@ function vBuildIndicatorGrid() {
   });
 }
 
-// B1 fix: builds one summary card per indicator in _vAllIndicators (13
-// total) instead of 3 hardcoded cards. Markup/classes/id-naming
-// (v-summary-<id>, v-sum-<id>-accuracy, etc.) exactly match the previous
-// hardcoded blocks so vRenderSummaryCards()/vAppendToHistory() need no
-// further changes beyond looping over _vAllIndicators.
+// Builds one summary card per supported indicator from the server registry.
 function vBuildSummaryCards() {
   const slot = $('v-summary-slot');
   if (!slot) return;
@@ -3031,8 +3234,6 @@ function vBuildSummaryCards() {
       <div class="section-head"><h3 class="section-title">${ind.name}</h3></div>
       <div class="small-metrics-grid">
         <div class="metric-card"><span class="k">Accuracy</span><span class="v" id="v-sum-${ind.id}-accuracy">—</span></div>
-        <div class="metric-card"><span class="k">BUY Accuracy</span><span class="v" id="v-sum-${ind.id}-buy-accuracy">—</span></div>
-        <div class="metric-card"><span class="k">SELL Accuracy</span><span class="v" id="v-sum-${ind.id}-sell-accuracy">—</span></div>
         <div class="metric-card"><span class="k">Reliability</span><span class="v" id="v-sum-${ind.id}-reliability">—</span></div>
         <div class="metric-card"><span class="k">Total Samples</span><span class="v" id="v-sum-${ind.id}-total-samples">0</span></div>
         <div class="metric-card"><span class="k">BUY Samples</span><span class="v" id="v-sum-${ind.id}-buy-samples">0</span></div>
@@ -3065,12 +3266,8 @@ function vRenderProgress(status) {
 }
 
 /* ── Summary card rendering ──────────────────────────────────────────────── */
-// NOTE (real, honest limitation — flagged since Step 5): validation_engine.py's
-// summary does not split accuracy by BUY vs. SELL direction (validate_indicator()
-// itself only tracks overall wins/losses, not per-direction). Rather than
-// fabricate a number, "BUY Accuracy"/"SELL Accuracy" are rendered as "N/A"
-// until/unless a future backend change (out of scope here — validation_engine.py
-// is off-limits without explicit approval) adds that breakdown.
+// Directional signal counts are displayed separately; directional accuracy is
+// intentionally omitted because the validation engine does not calculate it.
 function vDeriveStatusLabel(sufficientSample, samples) {
   if (samples > 0 && sufficientSample) return 'Validated';
   if (samples > 0) return 'Insufficient Data';
@@ -3087,8 +3284,6 @@ function vRenderSummaryCards(resultsPayload) {
     const prefix = `v-sum-${name}`;
     if (!s) {
       $(`${prefix}-accuracy`).textContent = '—';
-      $(`${prefix}-buy-accuracy`).textContent = 'N/A';
-      $(`${prefix}-sell-accuracy`).textContent = 'N/A';
       $(`${prefix}-reliability`).textContent = '—';
       $(`${prefix}-total-samples`).textContent = '0';
       $(`${prefix}-buy-samples`).textContent = '0';
@@ -3097,8 +3292,6 @@ function vRenderSummaryCards(resultsPayload) {
       continue;
     }
     $(`${prefix}-accuracy`).textContent = (s.average_win_rate_where_sufficient == null) ? '—' : `${s.average_win_rate_where_sufficient}%`;
-    $(`${prefix}-buy-accuracy`).textContent = 'N/A'; // see note above
-    $(`${prefix}-sell-accuracy`).textContent = 'N/A'; // see note above
     $(`${prefix}-reliability`).textContent = (s.average_reliability == null) ? '—' : s.average_reliability;
     $(`${prefix}-total-samples`).textContent = s.total_samples ?? 0;
     $(`${prefix}-buy-samples`).textContent = s.total_buy_signals ?? 0;
@@ -3113,14 +3306,14 @@ function vRenderResultsTable(resultsPayload) {
   if (!tbody) return;
   const combos = Object.values(resultsPayload.results || {});
   if (combos.length === 0) {
-    tbody.innerHTML = '<tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not run</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9">No validation results yet. Run a validation to populate this table.</td></tr>';
     return;
   }
 
   const rows = [];
   combos.forEach((combo) => {
     if (combo.error) {
-      rows.push(`<tr><td>${fmtLabel(combo.asset || '')}</td><td>${combo.timeframe || '—'}</td><td>—</td><td>—</td><td>N/A</td><td>N/A</td><td>—</td><td>0</td><td>0</td><td>0</td><td>Error</td></tr>`);
+      rows.push(`<tr><td>${fmtLabel(combo.asset || '')}</td><td>${combo.timeframe || '—'}</td><td>—</td><td>—</td><td>—</td><td>0</td><td>0</td><td>0</td><td>Error</td></tr>`);
       return;
     }
     const indicators = combo.indicators || {};
@@ -3133,8 +3326,6 @@ function vRenderResultsTable(resultsPayload) {
         <td>${combo.timeframe || '—'}</td>
         <td>${name}</td>
         <td>${accuracy}</td>
-        <td>N/A</td>
-        <td>N/A</td>
         <td>${reliability}</td>
         <td>${r.samples ?? 0}</td>
         <td>${r.buy_signals ?? 0}</td>
@@ -3146,49 +3337,19 @@ function vRenderResultsTable(resultsPayload) {
   tbody.innerHTML = rows.join('');
 }
 
-/* ── History rendering (session-only, in-memory, read-only) ─────────────── */
-function vAppendToHistory(status, resultsPayload) {
-  const summary = resultsPayload.summary;
-  const perIndicator = (summary && summary.per_indicator) || {};
-  const timestamp = status.finished_at || new Date().toISOString();
-
-  for (const ind of _vAllIndicators) {
-    const name = ind.id;
-    const s = perIndicator[name];
-    _vHistory.unshift({
-      timestamp,
-      label: name.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-      timeframeSummary: _vSelectedTimeframes.length ? _vSelectedTimeframes.join(', ') : 'default',
-      accuracy: s && s.average_win_rate_where_sufficient != null ? `${s.average_win_rate_where_sufficient}%` : '—',
-      reliability: s && s.average_reliability != null ? s.average_reliability : '—',
-      status: s ? vDeriveStatusLabel(s.combinations_with_sufficient_sample > 0, s.total_samples || 0) : 'No Signal',
-    });
-  }
-  // Keep history bounded (session-only, in-memory — no persistence, no growth without limit).
-  _vHistory = _vHistory.slice(0, 30);
-  vRenderHistory();
-}
-
-function vRenderHistory() {
-  const list = $('v-history-list');
-  if (!list) return;
-  if (_vHistory.length === 0) {
-    list.innerHTML = '<div class="tab-empty">No prior validation runs this session.</div>';
-    return;
-  }
-  list.innerHTML = _vHistory.map((h) => `
-    <div class="history-row">
-      <div class="history-left">
-        <span class="history-asset">Run — ${h.label}</span>
-        <span class="history-meta">Timeframe(s): ${h.timeframeSummary}</span>
-      </div>
-      <div class="history-right">
-        <span class="history-conf">Status: ${h.status}</span>
-        <span class="history-conf">Accuracy: ${h.accuracy}</span>
-        <span class="history-conf">Reliability: ${h.reliability}</span>
-        <span class="history-time">${h.timestamp}</span>
-      </div>
-    </div>`).join('');
+/* ── Persistent Validation History ─────────────────────────────────────── */
+async function vLoadHistory() {
+  const list = $('v-history-list'); if (!list) return;
+  try {
+    const res = await fetch('/api/validation/history');
+    const data = await res.json();
+    _vHistory = (data.run_log || []).slice(0, 30);
+    if (!_vHistory.length) { list.innerHTML = '<div class="tab-empty">No saved validation runs yet.</div>'; return; }
+    list.innerHTML = _vHistory.map((h) => {
+      const indicators = Object.keys(h.per_indicator || {}).length;
+      return `<div class="history-row"><div class="history-left"><span class="history-asset">Validation run</span><span class="history-meta">${h.combinations_validated || 0} combinations · ${indicators} indicators</span></div><div class="history-right"><span class="history-conf">Failed: ${h.combinations_failed || 0}</span><span class="history-time">${h.timestamp || '—'}</span></div></div>`;
+    }).join('');
+  } catch (e) { list.innerHTML = '<div class="tab-empty">Could not load saved validation history.</div>'; }
 }
 
 /* ── Results fetch (summary + table) ──────────────────────────────────────── */
@@ -3221,8 +3382,8 @@ async function pollValidationStatus() {
       // results fetch and add a history entry.
       if (data.finished_at && data.finished_at !== _vLastHistorizedFinishedAt) {
         _vLastHistorizedFinishedAt = data.finished_at;
-        const finalResults = await vLoadResults();
-        vAppendToHistory(data, finalResults);
+        await vLoadResults();
+        await vLoadHistory();
       }
     }
   } catch (e) { /* a single failed poll shouldn't tear down an active interval */ }
@@ -3236,7 +3397,7 @@ function vStopPolling() {
 function vBuildRunRequestBody() {
   return {
     assets: _vSelectedAssets.length ? _vSelectedAssets : undefined, // omitted -> backend default (all OTC)
-    timeframes: _vSelectedTimeframes.length ? _vSelectedTimeframes : undefined,
+    timeframes: ['1m'],
     indicators: _vSelectedIndicators.length ? _vSelectedIndicators : undefined,
     candle_count: Number($('v-set-candle-count').value),
     lookahead: Number($('v-set-lookahead').value),
@@ -3245,9 +3406,8 @@ function vBuildRunRequestBody() {
 
 function initValidationPage() {
   if (_vInited) {
-    // Re-visiting the tab: just refresh from current server state, same
-    // "never re-triggers a start" guarantee as the Smart Scanner page.
-    pollValidationStatus();
+    // Re-visiting the tab never starts a run; it only hydrates persisted state.
+    pollValidationStatus(); vLoadResults(); vLoadHistory();
     return;
   }
   _vInited = true;
@@ -3258,14 +3418,7 @@ function initValidationPage() {
   $('v-set-asset-mode-all').addEventListener('click', () => vSetAssetMode(false));
   $('v-set-asset-mode-custom').addEventListener('click', () => vSetAssetMode(true));
 
-  $('v-set-tf-grid').querySelectorAll('.chip-toggle').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const tf = chip.dataset.tf;
-      const idx = _vSelectedTimeframes.indexOf(tf);
-      if (idx === -1) { _vSelectedTimeframes.push(tf); chip.classList.add('active'); }
-      else { _vSelectedTimeframes.splice(idx, 1); chip.classList.remove('active'); }
-    });
-  });
+  $('v-set-tf-grid').querySelectorAll('.chip-toggle').forEach((chip) => { chip.disabled = true; chip.setAttribute('aria-pressed', 'true'); });
 
   // B1 fix: build the indicator picker + summary cards for all 13
   // supported indicators (was a hardcoded 3-button grid / 3 static cards).
@@ -3275,7 +3428,6 @@ function initValidationPage() {
   $('v-run-btn').addEventListener('click', async () => {
     $('v-run-btn').disabled = true;
     try {
-      if (!_vSelectedTimeframes.length) throw new Error('Select at least one timeframe.');
       if (!_vSelectedIndicators.length) throw new Error('Select at least one indicator.');
       const res = await fetch('/api/validation/run', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3318,10 +3470,9 @@ function initValidationPage() {
     pollValidationStatus();
   });
 
-  // One status check on first visit — reflects current server state
-  // without itself starting anything (same guarantee as the Smart
-  // Scanner page's own first-visit check).
+  // Hydrate persistent run history and current server state on first visit.
   pollValidationStatus();
+  vLoadHistory();
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
